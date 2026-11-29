@@ -61,7 +61,7 @@ Your username in RomM. Required for http auth, not needed for API auth.
 Your password for RomM. Required for http auth, leave empty if using API auth.
 
 **`ROMM_API_LIMIT`**: (optional)
-Pagination limit for pulling the full list of ROM's down from RomM. Default follows RomM's default (50 items / request). If you have a very large library, you could try increasing this to speed up initial library build, but you may run into API issues. Changing this is generally not needed; most of the library build is spent getting each save and state catalogued.
+Pagination limit for pulling the full list of ROM's down from RomM. Default is 500 items / request. Only the platforms that have a folder in your sync folders are read. If RomM rejects large pages, lower this (RomM's own default is 50).
 
 **`ROMM_PUBLIC_URL`**: (optional)
 Address your browser uses for the Web UI's "Open RomM" link. Defaults to `ROMM_URL`. If you are using a reverse proxy address, you do not need to set this. If your `ROMM_URL` is an internal docker network address, you *will* need to set this if you want the webui link to work.
@@ -148,7 +148,9 @@ The default is the incremental sync. I generally recommend using the incremental
 - `FORCE_PUSH_SYNC` (both)
     - Push all changed save files and states to RomM regardless if RomM's state is newer. This is a little dangerous. Defaults to `False`.
 - `PULL_INTERVAL_SECONDS` (`watch` mode only)
-    - How often RomM is checked for changes made on its side (another device, the web player). Default = 1800s. In `periodic` mode this check runs at the start of each full sync. Skipped when the app is push-only (see [Web UI](#web-ui)).
+    - How often RomM is checked for changes made on its side (another device, the web player). Default = 1800s. In `periodic` mode this check runs at the start of each full sync. Skipped when the app is push-only (see [Web UI](#web-ui)). Each check first compares a cheap fingerprint of RomM's saves and states (two list requests) and only rescans the sync folders and re-reads the RomM library when something other than this app changed.
+- `FULL_PULL_INTERVAL_HOURS` (`watch` mode only)
+    - A full pull pass runs this many hours apart even if RomM looks unchanged, as a safety net (for example for files deleted locally). Default = 24. `0` = never.
 - `LOG_DB_RETENTION_DAYS` (both)
     - How many days of sync history are kept (see [History database](#history-database)). Default = 90; must be a positive number. The newest sync record of every file is always kept, because change detection depends on it.
 - `PLATFORM_MAP_FILE`

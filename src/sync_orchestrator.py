@@ -107,7 +107,8 @@ class SyncOrchestrator:
         lcl.build_local_library()
         if progress:
             progress.start(len(lcl.games))
-        srv = RetroGameServer.build_romm_library(app_cfg.ROMM_CREDENTIALS, on_page=progress and progress.romm_page)
+        srv = RetroGameServer.build_romm_library(app_cfg.ROMM_CREDENTIALS, on_page=progress and progress.romm_page,
+                                                 local_platforms=lcl.platform_folders())
         LibraryScanner.match_to_romm(list(lcl.games.values()), srv)
         
         return srv, lcl
@@ -512,21 +513,52 @@ class PeriodicSyncManager:
 
 class PullManager:
     """Watch mode only: asks RomM for changes every PULL_INTERVAL_SECONDS on a background thread, since file events
-    only cover the local side."""
+    only cover the local side.
+
+    Each tick first compares a cheap fingerprint of RomM's saves and states (two list requests) with the previous one,
+    and only runs the pull pass, which rescans the sync folders and re-reads the RomM library, when something other than
+    this app's own writes changed. A pull pass also runs every FULL_PULL_INTERVAL_HOURS as a safety net."""
 
     def __init__(self, orchestrator: SyncOrchestrator):
         self.orchestrator = orchestrator
         self.interval = get_config().PULL_INTERVAL_SECONDS
+        self.full_pull_seconds = get_config().FULL_PULL_INTERVAL_HOURS * 3600
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self.run, name="romm-pull", daemon=True)
+        self.baseline: dict | None = None  # RomM fingerprint from before the last pull pass
+        self.last_pull = time.monotonic()
 
     def start(self):
         self.thread.start()
-        logger.info(f"Pulling from ROMM every {self.interval} s.")
+        logger.info(f"Checking RomM for changes every {self.interval} s.")
 
     def run(self):
         while not self.stop_event.wait(timeout=self.interval):
-            self.orchestrator.pull_from_romm()
+            self.check()
+
+    def check(self) -> bool:
+        """One tick: pull only if RomM changed, there is no baseline yet, or the safety-net interval passed. True if it pulled."""
+        user = self.orchestrator.app_cfg.ROMM_CREDENTIALS
+        try:
+            current = user.fingerprint()
+        except Exception as e:
+            logger.warning(f"[PULL] Could not check RomM for changes ({e}); pulling anyway.")
+            current = None
+        safety_net_due = self.full_pull_seconds > 0 and time.monotonic() - self.last_pull >= self.full_pull_seconds
+        changed = set() if current is None or self.baseline is None else user.fingerprint_changes(self.baseline, current)
+        if current is not None and self.baseline is not None and not changed and not safety_net_due:
+            logger.debug("[PULL] RomM unchanged since the last check; skipping.")
+            self.baseline = current
+            return False
+
+        if changed:
+            logger.info(f"[PULL] {len(changed)} save/state change(s) in RomM.")
+        result = self.orchestrator.pull_from_romm()
+        self.last_pull = time.monotonic()
+        # The fingerprint predates the pull, so anything that changed meanwhile shows up on the next tick. A failed pull leaves
+        # the baseline alone (or unset) so the next tick tries again.
+        self.baseline = current if result.success else None
+        return True
 
     def stop(self):
         self.stop_event.set()

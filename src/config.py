@@ -24,6 +24,9 @@ METADATA_FILE_FILTERS = [
     "~",
 ]
 
+# Files that sometimes land next to saves (thumbnails, notes, backups) but are never saves. Archives (zip, 7z) are not listed: some systems save as one.
+IGNORED_EXTENSIONS = {".txt", ".log", ".md", ".nfo", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".bak", ".tmp"}
+
 
 class Config:
     """Application configuration from environment variables with sensible defaults.
@@ -43,12 +46,14 @@ class Config:
                  force_push_sync: bool = os.getenv("FORCE_PUSH_SYNC", "false").lower() == "true",
                  sync_interval_seconds: int = int(os.getenv("SYNC_INTERVAL_SECONDS", "1800")),
                  pull_interval_seconds: int = int(os.getenv("PULL_INTERVAL_SECONDS", "1800")),
+                 full_pull_interval_hours: float = float(os.getenv("FULL_PULL_INTERVAL_HOURS", "24")),
                  log_db_retention_days: int = int(os.getenv("LOG_DB_RETENTION_DAYS", "90")),
                  platform_map: Path | None = Path("/config/platform_mapping.yaml") if os.getenv("PLATFORM_MAP_FILE") else None,
                  log_level: str = os.getenv("LOG_LEVEL", "INFO"),
                  dry_run: bool = os.getenv("DRY_RUN", "false").lower() == "true",
                  enable_metrics: bool = os.getenv("ENABLE_METRICS", "false").lower() == "true",
                  push_only: bool = os.getenv("PUSH_ONLY", "false").lower() == "true",
+                 syncthing_configurator: bool = os.getenv("SYNCTHING_EXPERIMENTAL_CONFIGURATOR_FLAG", "false").lower() == "true",
                  data_dir: Path = Path(os.getenv("DATA_DIR", "/data")),
                  webui_port: int = int(os.getenv("WEBUI_PORT", "8080")),
                  romm_public_url: str = os.getenv("ROMM_PUBLIC_URL") or os.getenv("ROMM_URL", ""),
@@ -69,6 +74,7 @@ class Config:
         self.SYNC_INTERVAL_SECONDS: int = sync_interval_seconds
         self.WATCHDOG_DELAY_SECONDS: int = watchdog_delay_seconds
         self.PULL_INTERVAL_SECONDS: int = pull_interval_seconds  # (watch mode) how often RomM is checked for changes
+        self.FULL_PULL_INTERVAL_HOURS: float = full_pull_interval_hours  # (watch mode) a full pull pass even if RomM looks unchanged; 0 = never
         self.LOG_DB_RETENTION_DAYS: int = log_db_retention_days
         self.PLATFORM_MAP_PATH: Path | None = platform_map
         self.PUSH_ONLY: bool = push_only  # also forced on by validate() when a sync folder is read-only
@@ -79,6 +85,7 @@ class Config:
         self.ROMM_PUBLIC_URL: str = romm_public_url.rstrip("/")
         self.SYNCTHING_URL: str = syncthing_url.rstrip("/")
         self.SYNCTHING_API_KEY: str = syncthing_api_key
+        self.SYNCTHING_CONFIGURATOR: bool = syncthing_configurator  # undocumented test flag: central Syncthing configurator routes and UI
 
         # Logging Configuration
         self.LOG_LEVEL: str = log_level

@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import math
+import threading
 from typing import Callable, List, Dict, TYPE_CHECKING
 import requests
 from requests.auth import HTTPBasicAuth
@@ -50,7 +51,7 @@ class RommSaves:
                 **self.romm_user._auth_kwargs()
             )
             logger.debug(f"POST {url} - {response.status_code}")
-            return response.json()
+            return self.romm_user.mark_own("saves", response.json())
 
     def update(self,
                obj: 'SaveFile',
@@ -81,7 +82,7 @@ class RommSaves:
                 **self.romm_user._auth_kwargs()
             )
             logger.debug(f"PUT {url} - {response.status_code}")
-            return response.json()
+            return self.romm_user.mark_own("saves", response.json())
 
 
 class RommStates:
@@ -136,7 +137,7 @@ class RommStates:
                     **self.romm_user._auth_kwargs()
                 )
                 logger.debug(f"POST {url} - {response.status_code}")
-                return response.json()
+                return self.romm_user.mark_own("states", response.json())
             finally:
                 if screenshot_f:
                     screenshot_f.close()
@@ -177,7 +178,7 @@ class RommStates:
                     **self.romm_user._auth_kwargs()
                 )
                 logger.debug(f"PUT {url} - {response.status_code}")
-                return response.json()
+                return self.romm_user.mark_own("states", response.json())
             finally:
                 if screenshot_f:
                     screenshot_f.close()
@@ -194,7 +195,7 @@ class RommUser:
                  romm_password: str = os.getenv("ROMM_PASSWORD", ""),
                  romm_base_dir: Path = Path(os.getenv("ROMM_BASE_DIR", "")),
                  romm_container_name: str = os.getenv("ROMM_CONTAINER_NAME", "rommapp"),
-                 api_limit: int = int(os.getenv("ROMM_API_LIMIT", "50")),
+                 api_limit: int = int(os.getenv("ROMM_API_LIMIT", "500")),
                  auth_type: str = os.getenv("ROMM_AUTH_TYPE", "http"),
                  romm_api_token: str = os.getenv("ROMM_API_TOKEN", "")):
 
@@ -208,6 +209,10 @@ class RommUser:
         self.api_token = romm_api_token
         self._saves = None
         self._states = None
+        # What this app itself wrote to RomM, so a poll can tell its own changes from another device's
+        self._own_lock = threading.Lock()
+        self._own_updates: dict[tuple[str, int], str] = {}  # (kind, id) -> updated_at RomM stamped on our upload
+        self._own_deletes: set[tuple[str, int]] = set()
 
     def _auth_kwargs(self) -> dict:
         if self.auth_type == "api":
@@ -227,6 +232,31 @@ class RommUser:
         if self._states is None:
             self._states = RommStates(self)
         return self._states
+
+    def mark_own(self, kind: str, body):
+        """Remember an upload response so fingerprint_changes() doesn't count our own write as another device's. Returns body."""
+        if isinstance(body, dict) and isinstance(body.get("id"), int) and body.get("updated_at"):
+            with self._own_lock:
+                self._own_updates[(kind, body["id"])] = body["updated_at"]
+        return body
+
+    def fingerprint(self) -> dict[tuple[str, int], str]:
+        """{("saves"|"states", id): updated_at} for everything the user has in RomM. Two list requests, no disk access."""
+        return {(kind, row["id"]): row.get("updated_at") for kind, rows in (("saves", self.saves.get()), ("states", self.states.get()))
+                for row in rows}
+
+    def fingerprint_changes(self, before: dict, after: dict) -> set[tuple[str, int]]:
+        """Saves/states added, changed or removed between two fingerprints, other than what this app wrote itself."""
+        with self._own_lock:
+            own_updates, own_deletes = dict(self._own_updates), set(self._own_deletes)
+        changed = {key for key, stamp in after.items() if before.get(key) != stamp and own_updates.get(key) != stamp}
+        removed = {key for key in before if key not in after and key not in own_deletes}
+        return changed | removed
+
+    def get_platforms(self) -> list[dict]:
+        response = requests.get(f"{self.url}/api/platforms", timeout=30, **self._auth_kwargs())
+        response.raise_for_status()
+        return response.json()
 
     def get_me(self) -> dict:
         response = requests.get(f"{self.url}/api/users/me", timeout=10, **self._auth_kwargs())
@@ -248,6 +278,8 @@ class RommUser:
         """Delete one RomM save or state. kind is "saves" or "states"."""
         response = requests.post(f"{self.url}/api/{kind}/delete", json={kind: [file_id]}, **self._auth_kwargs())
         response.raise_for_status()
+        with self._own_lock:
+            self._own_deletes.add((kind, file_id))
 
     def negotiate_saves(self, saves: list[dict]) -> dict:
         """Register this app as a RomM device (idempotent) and ask RomM how each client save compares to the server's."""
@@ -280,22 +312,37 @@ class RommUser:
 
         return data
 
-    def get_full_library(self, on_page: Callable[[int], None] | None = None) -> dict:
-        """Gets the full list of ROM's in the ROMM.app database, with arg support for pagination.
-        `on_page` is called after each page with the total page count."""
+    # RomM adds these gallery extras to a /api/roms page unless told not to; this app never reads them
+    LIBRARY_EXTRAS_OFF = {"with_char_index": "false", "with_filter_values": "false", "with_rom_id_index": "false"}
+    LIBRARY_TIMEOUT = (10, 180)  # connect, read: a big page can take RomM a while
 
+    def get_full_library(self, on_page: Callable[[int], None] | None = None, platform_ids: list[int] | None = None,
+                         trim: Callable[[dict], dict] | None = None) -> dict:
+        """Gets the list of ROM's in the ROMM.app database, with arg support for pagination.
+        `on_page` is called after each page with the total page count.
+        `platform_ids` limits the read to those platforms. If RomM turns out to ignore the filter, everything is read and
+        filtered here instead; `trim` must therefore keep platform_id. `trim` shrinks each item as its page arrives, so full records are never held in memory."""
+        items = self._read_library(on_page, platform_ids, trim)
+        if platform_ids:  # no-op when RomM honored the filter; a safety net when it did not (`trim` must keep platform_id)
+            items = [item for item in items if item.get("platform_id") in platform_ids]
+        return {"items": items}
+
+    def _read_library(self, on_page, platform_ids, trim) -> list[dict]:
         all_items = []
         offset = 0  # start offset at 0.
-        # ROMM API default return limit is 50, which is also the default here. This can be controlled with docker env variable
+        # Page size can be controlled with the ROMM_API_LIMIT docker env variable
         limit = self.api_limit
 
         while True:
-            params = {"limit": limit, "offset": offset}
+            params = {"limit": limit, "offset": offset, **self.LIBRARY_EXTRAS_OFF}
+            if platform_ids:
+                params["platform_ids"] = list(platform_ids)
 
             url = f"{self.url}/api/roms/"
             response = requests.get(
                 url,
                 params=params,
+                timeout=self.LIBRARY_TIMEOUT,
                 **self._auth_kwargs()
             )
             logger.debug(f"GET {url} - {response.status_code} (offset: {offset}, limit: {limit})")
@@ -317,18 +364,20 @@ class RommUser:
                 logger.debug("No more items to fetch")
                 break
 
-            items_count = len(data["items"])
-            all_items.extend(data["items"])
-            logger.debug(f"Fetched {items_count} items (total so far: {len(all_items)})")
+            items = data["items"]
+            if platform_ids and offset == 0 and any(item.get("platform_id") not in platform_ids for item in items):
+                # RomM ignores the filter: stop here and read the whole library instead of filtering page by page
+                return self._read_library(on_page, None, trim)
+            all_items.extend(map(trim, items) if trim else items)
+            logger.debug(f"Fetched {len(items)} items (total so far: {len(all_items)})")
             if on_page:
                 on_page(math.ceil(data["total"] / limit))
 
-            if items_count < limit:
+            if len(items) < limit:
                 logger.debug("Reached end of records")
                 break
 
             offset += limit
 
         logger.debug(f"Total items retrieved: {len(all_items)}")
-
-        return {"items": all_items}
+        return all_items

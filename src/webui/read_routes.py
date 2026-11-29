@@ -28,7 +28,7 @@ def read_router(ctx: WebContext) -> APIRouter:
         filesystem = ctx.filesystem_state()
         unmatched = [game | {"files": files} for game in store.kv_get("unmatched") or [] if (files := [f for f in game["files"] if listed(f)])]
         body = json.dumps(jsonable_encoder({
-            "push_only": not engine.writable, "sync_mode": cfg.SYNC_MODE, "romm_url": cfg.ROMM_PUBLIC_URL, "user": ctx.romm_user,
+            "push_only": not engine.writable, "syncthing_configurator": cfg.SYNCTHING_CONFIGURATOR, "sync_mode": cfg.SYNC_MODE, "romm_url": cfg.ROMM_PUBLIC_URL, "user": ctx.romm_user,
             "server_info": {"sync_version": SYNC_VERSION, "config": ctx.sync_configuration()},
             "last_sync": ctx.last_sync(games), "recent": store.recent_moves(RECENT_GAMES), "games": games,
             "syncthing_conflicts": filesystem["syncthing_conflicts"],

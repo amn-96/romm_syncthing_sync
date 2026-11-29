@@ -31,6 +31,7 @@ All are optional. Defaults do not change how an existing install pushes.
 |---|---|---|
 | `PUSH_ONLY` | `false` | `true` never writes to the sync folders. Also turns on by itself when a sync folder is read-only. |
 | `PULL_INTERVAL_SECONDS` | `1800` | Watch mode only: how often RomM is checked for changes and RomM-only saves. Incremental syncs also pull, but only for the games whose files triggered them. In periodic mode the pull happens at the start of every full sync. |
+| `FULL_PULL_INTERVAL_HOURS` | `24` | Watch mode only: the RomM check normally skips the folder rescan when RomM's saves and states are unchanged; this forces a full pull pass anyway after this many hours. `0` = never. |
 | `LOG_DB_RETENTION_DAYS` | `90` | History kept. The newest record of every file is always kept. Must be positive. |
 | `DATA_DIR` | `/data` | Where `romm_sync.db` and backups live. In the compose file this is the host folder behind the `/data` mount. |
 | `WEBUI_PORT` | `8080` | Web UI port. |
