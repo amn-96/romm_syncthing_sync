@@ -167,7 +167,7 @@ class ErrorDetail(BaseModel):
 # endregion
 
 
-ERROR_MEANINGS = {404: "No such file, game or conflict", 409: "Push-only mode, or the destination is taken",
+ERROR_MEANINGS = {400: "Missing Syncthing credentials or devices", 502: "Syncthing unreachable or refused the change", 404: "No such file, game or conflict", 409: "Push-only mode, or the destination is taken",
                   500: "RomM or the disk failed; the detail says which"}
 
 

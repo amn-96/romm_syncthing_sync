@@ -117,7 +117,7 @@ function groupCard(g) {
 function renderNeedsYou() {
   const orphans = state.orphans;
   const groups = needsGroups();
-  const head = `<div class="section-head"><h2>Needs you</h2>${groups.length ? `<span class="count">${plural(needCount(), "issue")} in ${plural(groups.length, "game")}</span>` : ""}</div>`;
+  const head = `<div class="section-head"><h2>Needs You</h2>${groups.length ? `<span class="count">${plural(needCount(), "issue")} in ${plural(groups.length, "game")}</span>` : ""}</div>`;
   const orphanList = orphans.length ? `<div class="sub-head">No longer in RomM (history only)</div><ul class="info-list">
       ${orphans.map((o) => `<li><strong>${esc(o.file_name)}</strong> (ROM ${o.rom_id}), last synced ${ago(o.last_ts)}. The game was removed or re-added in RomM.</li>`).join("")}</ul>` : "";
   const duplicates = state.duplicates.length ? `<div class="sub-head">Same file in the platform folder and a core folder</div><ul class="info-list">
@@ -619,7 +619,9 @@ function renderMenu() {
     <div id="prune-slot"><button class="pill menu-action" data-action="prune">Prune backups</button></div>
     <button class="pill menu-action" data-action="rebuild-library">Rebuild romm_syncthing_sync library</button>
     <button class="pill menu-action" data-action="pull" ${state.push_only ? "disabled" : ""}>Pull changes from RomM</button>
-    ${state.push_only ? `<div class="menu-note">Push-only: nothing is written to the sync folders.</div>` : ""}`;
+    ${state.syncthing_configurator ? `<button class="pill menu-action" data-open="syncthing-setup">Automatic Central Syncthing Configuration</button>` : ""}
+    ${state.push_only ? `<div class="menu-note">Push-only: nothing is written to the sync folders.</div>` : ""}
+    <div class="menu-disclaimer">Unofficial. Not affiliated with RomM.</div>`;
 }
 
 async function runAction(button, action) {
@@ -651,7 +653,10 @@ $("#menu-panel").addEventListener("toggle", (e) => (configOpen = e.target.open),
 $("#menu-panel").addEventListener("click", (e) => {
   const button = e.target.closest("button");
   if (!button) return;
-  if (button.dataset.action === "prune") {
+  if (button.dataset.open === "syncthing-setup") {
+    setMenuOpen(false);
+    openSetup();
+  } else if (button.dataset.action === "prune") {
     const b = state.backups;
     $("#prune-slot").innerHTML = `<div class="menu-confirm">Delete all ${plural(b.count, "backup")} (${kb(b.size_bytes)})? This cannot be undone.
       <div class="confirm-actions"><button class="no">No</button><button class="yes" data-action="prune-backups">Yes</button></div></div>`;
@@ -816,3 +821,225 @@ setInterval(checkRomm, ROMM_CHECK_MS);
 const refresh = () => !document.hidden && !$("#modal-root").innerHTML && $("#menu-panel").hidden && load();
 setInterval(refresh, 30000);
 document.addEventListener("visibilitychange", refresh);
+
+// --- Syncthing auto-setup (prototype): a four-step wizard that plans the central Syncthing's export shares per device ---
+// 1 connect, 2 devices + firmware, 3 platforms per device, 4 review (dry run) and apply. Done steps collapse to a one-line summary.
+const ACTION_NAMES = { create: "New share", share: "Add device", ok: "Already set" };
+const STEPS = ["Connect", "Devices", "Platforms", "Review Conflicts", "Confirmation"];
+const setup = { step: 0, url: "", api_key: "", roots: { save: "", state: "" }, info: null, picks: {}, plan: null, remove: new Set(), error: "", busy: false };
+const conflictKey = (c) => `${c.device}/${c.folder_id}`;
+
+const chosen = () => Object.entries(setup.picks).filter(([, p]) => p.on && p.profile);
+const profileOf = (key) => setup.info.profiles[key];
+const sliced = (key) => profileOf(key).save !== "tree" || profileOf(key).state !== "tree";
+const deviceName = (id) => setup.info.devices.find((d) => d.id === id)?.name ?? id.slice(0, 7);
+const allPlatforms = () => [...new Set([...Object.keys(setup.info.platforms.save), ...Object.keys(setup.info.platforms.state)])].sort();
+
+async function setupCall(path, body) {
+  const response = await fetch(`/api/syncthing-setup/${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const json = await response.json();
+  if (!response.ok) throw new Error(json.detail || response.statusText);
+  return json;
+}
+
+const planBody = () => ({
+  url: setup.url, api_key: setup.api_key, save_root: setup.roots.save, state_root: setup.roots.state,
+  assignments: chosen().map(([device, p]) => ({ device, profile: p.profile, platforms: sliced(p.profile) ? [...p.platforms] : null })),
+  remove: [...setup.remove],
+});
+
+function stepSummary(i) {
+  if (i === 0) return `${esc(setup.url || "Syncthing from env")} · ${plural(setup.info.devices.length, "device")}`;
+  if (i === 1) return chosen().map(([id, p]) => `<span class="chip-sum">${esc(deviceName(id))} · ${esc(profileOf(p.profile).short)}</span>`).join("");
+  if (i === 2) return chosen().map(([id, p]) => `<span class="chip-sum">${esc(deviceName(id))}: ${sliced(p.profile) ? esc([...p.platforms].join(", ") || "none") : "whole folders"}</span>`).join("");
+  if (i === 3) return setup.plan?.conflicts.length ? `<span class="chip-sum">${plural(setup.remove.size, "removal")}</span>` : `<span class="chip-sum">None</span>`;
+  return "";
+}
+
+function stepConnect() {
+  const r = setup.info?.local_roots;
+  return `<div class="setup-grid">
+      <label>Syncthing URL<input id="st-url" value="${esc(setup.url)}" placeholder="${setup.info?.env_credentials !== false ? "from SYNCTHING_URL" : "http://syncthing:8384"}" /></label>
+      <label>API key<input id="st-key" type="password" value="${esc(setup.api_key)}" placeholder="from SYNCTHING_API_KEY" /></label></div>
+    ${setup.info ? `<details class="st-adv"><summary>Syncthing Folder Paths</summary><div class="setup-grid">
+      <label>Saves root<input id="st-save-root" value="${esc(setup.roots.save)}" /><span class="dim">This app sees ${esc(r.save)}</span></label>
+      <label>States root<input id="st-state-root" value="${esc(setup.roots.state)}" /><span class="dim">This app sees ${esc(r.state)}</span></label></div></details>` : ""}`;
+}
+
+function stepDevices() {
+  const opts = (sel) => `<option value="">Firmware…</option>` + Object.entries(setup.info.profiles).map(([k, v]) => `<option value="${k}" ${k === sel ? "selected" : ""}>${esc(v.short)}</option>`).join("");
+  return `<div class="dev-rows">${setup.info.devices.map((d) => {
+    const p = setup.picks[d.id];
+    return `<div class="dev-row ${p.on ? "on" : ""}"><label class="dev-name"><input type="checkbox" data-dev="${d.id}" ${p.on ? "checked" : ""} />
+        <span><b>${esc(d.name)}</b><span class="dim"> · ${d.shares.length ? plural(d.shares.length, "share") : "no shares"}</span></span></label>
+      <select data-fw="${d.id}" ${p.on ? "" : "disabled"}>${opts(p.profile)}</select></div>`;
+  }).join("")}</div>`;
+}
+
+function stepPlatforms() {
+  return chosen().map(([id, p]) => {
+    if (!sliced(p.profile)) return `<div class="plat-card"><b>${esc(deviceName(id))}</b><span class="dim"> · ${esc(profileOf(p.profile).label)}</span></div>`;
+    const had = new Set(setup.info.devices.find((d) => d.id === id).current.platforms);
+    return `<div class="plat-card"><div class="plat-head"><b>${esc(deviceName(id))}</b><span class="dim"> · ${esc(profileOf(p.profile).label)}</span>
+        <span class="plat-bulk"><button class="link" data-bulk-dev="${id}" data-all="1">All</button><button class="link" data-bulk-dev="${id}" data-all="0">None</button></span></div>
+      <div class="chips">${allPlatforms().map((plat) => `<button class="tog ${p.platforms.has(plat) ? "on" : ""}" data-plat="${esc(plat)}" data-for="${id}" title="${had.has(plat) ? "Already shared to this device" : ""}">${esc(plat)}${had.has(plat) ? `<span class="had">•</span>` : ""}</button>`).join("")}</div></div>`;
+  }).join("") + `<p class="dim"><span class="had">•</span> Already shared to that device</p>`;
+}
+
+function setupFlow(units) {
+  if (!units.length) return "";
+  const devices = [...new Set(units.flatMap((u) => u.devices))];
+  const kinds = [...new Set(units.map((u) => u.kind))];
+  const ROW = 30, W = 760, X = [8, 250, 560], NODE = [170, 260, 190];
+  const rows = Math.max(units.length, devices.length, kinds.length);
+  const y = (i, n) => 34 + i * ROW + ((rows - n) * ROW) / 2;
+  const fit = (label, w) => (label.length > w / 6.6 ? label.slice(0, Math.floor(w / 6.6) - 1) + "…" : label);
+  const node = (x, w, cy, label, cls) => `<g class="fnode ${cls}"><rect x="${x}" y="${cy - 11}" width="${w}" height="22" rx="7" /><text x="${x + 9}" y="${cy + 4}">${esc(fit(label, w))}</text><title>${esc(label)}</title></g>`;
+  const curve = (x1, y1, x2, y2, cls) => `<path class="fedge ${cls}" d="M${x1} ${y1} C${(x1 + x2) / 2} ${y1} ${(x1 + x2) / 2} ${y2} ${x2} ${y2}" />`;
+  const kindY = Object.fromEntries(kinds.map((k, i) => [k, y(i, kinds.length)]));
+  const devY = Object.fromEntries(devices.map((d, i) => [d, y(i, devices.length)]));
+  let edges = "", nodes = "";
+  units.forEach((u, i) => {
+    const uy = y(i, units.length);
+    edges += curve(X[0] + NODE[0], kindY[u.kind], X[1], uy, u.action);
+    for (const d of u.devices) edges += curve(X[1] + NODE[1], uy, X[2], devY[d], `${mapClass(d)} ${u.add_devices.includes(d) && u.action === "create" ? "new" : ""}`);
+    nodes += node(X[1], NODE[1], uy, `${u.label} · ${u.parts.join("/") || "Whole Folder"}${u.slot ? ` #${u.slot + 1}` : ""}`, u.action + (u.warnings.length ? " warn" : ""));
+  });
+  kinds.forEach((k) => (nodes += node(X[0], NODE[0], kindY[k], setup.plan.root_shares[k] ?? `${setup.roots[k].split("/").pop()} (No Share)`, "root")));
+  devices.forEach((d) => (nodes += node(X[2], NODE[2], devY[d], deviceName(d), `device ${mapClass(d)}`)));
+  const head = ["Central import", "Export shares", "Devices"].map((t, i) => `<text class="fhead" x="${X[i]}" y="14">${t}</text>`).join("");
+  return `<div class="flow-wrap"><svg class="flow" viewBox="0 0 ${W} ${rows * ROW + 44}" role="img" aria-label="Share flow">${head}${edges}${nodes}</svg></div>
+    <div class="flow-legend"><span class="create">New share</span><span class="share">Device added</span><span class="ok">Unchanged</span><span class="warn">Overlap</span></div>`;
+}
+
+// Warnings as short tags; the full sentence stays in the tooltip.
+function warnTag(w) {
+  const short = w.startsWith("no core") ? "No Core Folders" : w;
+  return `<span class="tag warn" title="${esc(w)}">${esc(short)}</span>`;
+}
+function stepConflicts() {
+  if (!setup.plan) return `<p class="dim">Building the preview…</p>`;
+  const { conflicts } = setup.plan;
+  if (!conflicts.length) return `<p class="dim">No conflicts</p>`;
+  return `<div class="conflicts">${conflicts.map((c) => `<label class="conflict"><input type="checkbox" data-conflict="${esc(conflictKey(c))}" ${setup.remove.has(conflictKey(c)) ? "checked" : ""} />
+      <span class="c-body"><span>Remove <b class="${mapClass(c.device)}-text">${esc(c.device_name)}</b> from <b>${esc(c.label)}</b></span>
+      <code>${esc(c.path.replace(setup.plan.server_base + "/", ""))}/</code>
+      <span class="lbl" title="${esc(c.overlaps.join(", "))}">Overlaps ${plural(c.overlaps.length, "new share")}</span></span></label>`).join("")}</div>`;
+}
+
+const REASONS = { "outside the RetroArch layout": "Off-Layout", "not in this plan": "Platform Not Picked", "whole root, but this firmware takes slices": "Whole Folder" };
+
+// One color per mapping: devices on the same firmware profile share it.
+const mapClass = (id) => `map${Object.keys(setup.info.profiles).indexOf(setup.picks[id].profile) % 4}`;
+
+function stepReview() {
+  if (!setup.plan) return `<p class="dim">Building the preview…</p>`;
+  const { units, unmatched, server_dirs, device_bases } = setup.plan;
+  const devices = chosen().map(([id]) => id);
+  if (!devices.includes(setup.reviewDev)) setup.reviewDev = devices[0];
+  const id = setup.reviewDev;
+  const changed = (d) => units.filter((u) => u.devices.includes(d) && (u.action === "create" || u.add_devices.includes(d))).length;
+  const tabs = `<div class="seg">${devices.map((d) => `<button class="${mapClass(d)} ${d === id ? "on" : ""}" data-review-dev="${d}">${esc(deviceName(d))}${changed(d) ? `<span class="n">${changed(d)}</span>` : ""}</button>`).join("")}</div>`;
+  const status = (u) => (u.action === "create" ? "create" : u.add_devices.includes(id) ? "share" : "ok");
+  const row = (u) => `<div class="maprow"><div class="l"><code><span class="dot ${status(u)}"></span>${esc([server_dirs[u.kind], ...u.parts].join("/"))}/</code>
+      <span class="lbl">${esc(u.label)}${u.note ? `<span class="tag info">${esc(u.note)}</span>` : ""}${u.warnings.map(warnTag).join("")}</span></div><span class="arrow">→</span>
+      <div class="r"><code class="${mapClass(id)}">${esc(u.targets[id] ?? "")}</code>${u.unconfirmed.includes(id) ? `<span class="tag warn" title="No MinUI tag or core ID found in the platform map or core list">Unconfirmed</span>` : ""}</div></div>`;
+  const mine = units.filter((u) => u.devices.includes(id));
+  const group = (kind, title) => {
+    const list = mine.filter((u) => u.kind === kind);
+    return list.length ? `<div class="grp">${title}<code>${esc(device_bases[id]?.[kind] ?? `RetroArch ${kind}s folder`)}</code></div>${list.map(row).join("")}` : "";
+  };
+  const skipped = unmatched.filter((m) => m.device === id);
+  const skip = skipped.length ? `<div class="grp">Skipped</div>${skipped.map((m) => `<div class="maprow"><div class="l"><code>${esc(m.path.replace(setup.plan.server_base + "/", ""))}/</code>
+      <span class="lbl">${esc(m.label)}<span class="tag warn">${esc(REASONS[m.reason] ?? m.reason)}</span></span></div></div>`).join("")}` : "";
+  const removed = setup.plan.conflicts.filter((c) => c.device === id && setup.remove.has(conflictKey(c)));
+  const rm = removed.length ? `<div class="grp">Removed</div>${removed.map((c) => `<div class="maprow"><div class="l"><code><span class="dot gone"></span>${esc(c.path.replace(setup.plan.server_base + "/", ""))}/</code>
+      <span class="lbl">${esc(c.label)}</span></div></div>`).join("")}` : "";
+  const kept = setup.plan.conflicts.filter((c) => c.device === id && !setup.remove.has(conflictKey(c)));
+  const keep = kept.length ? `<div class="grp">Kept</div>${kept.map((c) => `<div class="maprow"><div class="l"><code><span class="dot kept"></span>${esc(c.path.replace(setup.plan.server_base + "/", ""))}/</code>
+      <span class="lbl">${esc(c.label)}<span class="tag warn" title="${esc(c.overlaps.join(", "))}">Overlaps ${plural(c.overlaps.length, "new share")}</span></span></div></div>`).join("")}` : "";
+  const changes = units.filter((u) => u.action === "create" || u.action === "share").length + setup.remove.size;
+  return setupFlow(units) + `<div class="review">${tabs}
+      <div class="legend"><span><span class="dot create"></span>New</span><span><span class="dot share"></span>Device Added</span><span><span class="dot ok"></span>Unchanged</span></div>
+      ${group("save", "Saves")}${group("state", "States")}${rm}${keep}${skip}</div>`
+    + `<div class="step-actions"><button class="pill use" data-setup="apply" ${changes ? "" : "disabled"}>${changes ? `Apply ${plural(changes, "change")} to Syncthing` : "Nothing to change"}</button></div>`;
+}
+
+const STEP_BODIES = [stepConnect, stepDevices, stepPlatforms, stepConflicts, stepReview];
+function canNext(i) {
+  if (i === 1) return chosen().length > 0 && Object.values(setup.picks).every((p) => !p.on || p.profile);
+  if (i === 2) return chosen().every(([, p]) => !sliced(p.profile) || p.platforms.size);
+  return true;
+}
+
+function renderSetup() {
+  const steps = STEPS.map((name, i) => {
+    if (i > setup.step) return `<div class="step future"><span class="num">${i + 1}</span><span>${name}</span></div>`;
+    if (i < setup.step) return `<div class="step done"><span class="num">✓</span><span>${name}</span><span class="sum">${stepSummary(i)}</span><button class="link" data-goto="${i}">Edit</button></div>`;
+    const next = i < 4 ? `<button class="pill use" data-setup="next" ${canNext(i) ? "" : "disabled"}>${i === 0 ? (setup.busy ? "Connecting…" : "Connect") : "Next"}</button>` : "";
+    return `<div class="step current"><div class="step-title"><span class="num">${i + 1}</span><span>${name}</span></div>
+      <div class="step-body">${STEP_BODIES[i]()}${setup.error ? `<p class="hazard">${esc(setup.error)}</p>` : ""}<div class="step-actions">${next}</div></div></div>`;
+  }).join("");
+  modal(`<div class="setup"><div class="modal-head" style="grid-template-columns:1fr auto"><div><h3>Automatic Central Syncthing Configuration</h3></div><button class="pill close">Close</button></div>${steps}</div>`, "wide");
+}
+
+function readInputs() {
+  if ($("#st-url")) { setup.url = $("#st-url").value.trim(); setup.api_key = $("#st-key").value.trim(); }
+  if ($("#st-save-root")) setup.roots = { save: $("#st-save-root").value.trim(), state: $("#st-state-root").value.trim() };
+}
+
+async function setupNext() {
+  readInputs();
+  setup.error = "";
+  try {
+    if (setup.step === 0) {
+      setup.busy = true; renderSetup();
+      setup.info = await setupCall("info", { url: setup.url, api_key: setup.api_key });
+      if (!setup.roots.save) setup.roots = { ...setup.info.root_guess };
+      for (const d of setup.info.devices) {
+        const real = new Set(allPlatforms());  // existing off-layout shares (gba-mgba) are not platforms
+        setup.picks[d.id] ??= { on: false, profile: "", platforms: new Set(d.current.platforms.filter((p) => real.has(p))) };
+      }
+    }
+    setup.step += 1;
+    if (setup.step === 3) {
+      setup.plan = null; renderSetup();
+      setup.plan = await setupCall("plan", planBody());
+      setup.remove = new Set(setup.plan.conflicts.map(conflictKey));  // resolving is the default; untick to keep a share
+    }
+  } catch (error) { setup.error = error.message; }
+  setup.busy = false;
+  renderSetup();
+}
+
+function openSetup() {
+  renderSetup();
+  const root = $("#modal-root");
+  root.onclick = (e) => {
+    const t = e.target;
+    if (t.classList.contains("scrim") || t.classList.contains("close")) { root.onclick = root.onchange = null; return closeModal(); }
+    if (t.closest("[data-setup=next]")) return setupNext();
+    const go = t.closest("[data-goto]");
+    if (go) { readInputs(); setup.step = Number(go.dataset.goto); setup.error = ""; return renderSetup(); }
+    const tog = t.closest("[data-plat]");
+    if (tog) { const set = setup.picks[tog.dataset.for].platforms; set.has(tog.dataset.plat) ? set.delete(tog.dataset.plat) : set.add(tog.dataset.plat); return renderSetup(); }
+    const bulk = t.closest("[data-bulk-dev]");
+    if (bulk) { setup.picks[bulk.dataset.bulkDev].platforms = new Set(bulk.dataset.all === "1" ? allPlatforms() : []); return renderSetup(); }
+    if (t.dataset.conflict) { setup.remove[t.checked ? "add" : "delete"](t.dataset.conflict); return renderSetup(); }
+    if (t.dataset.reviewDev) { setup.reviewDev = t.dataset.reviewDev; return renderSetup(); }
+    if (t.closest("[data-setup=apply]")) {
+      return confirmAction(`Send these changes to the central Syncthing? New folders are created and devices are added.${setup.remove.size ? ` ${plural(setup.remove.size, "device")} taken off a folder; no files are deleted.` : ""}`, async () => {
+        try {
+          toast((await setupCall("apply", planBody())).message);
+          setup.plan = await setupCall("plan", planBody());
+        } catch (error) { setup.error = error.message; }
+        renderSetup();
+      });
+    }
+  };
+  root.onchange = (e) => {
+    const t = e.target;
+    if (t.dataset.dev) { setup.picks[t.dataset.dev].on = t.checked; return renderSetup(); }
+    if (t.dataset.fw) { setup.picks[t.dataset.fw].profile = t.value; return renderSetup(); }
+  };
+}

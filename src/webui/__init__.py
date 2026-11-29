@@ -18,6 +18,7 @@ from ..conflict_resolution import ConflictResolution
 from .action_routes import action_router
 from .read_routes import read_router
 from .romm_proxy import romm_proxy_router
+from .setup_routes import setup_router
 from .schemas import Route
 from .views import SYNC_VERSION, WebContext
 
@@ -56,7 +57,9 @@ def create_app(engine, conflicts: ConflictResolution) -> FastAPI:
             error = StarletteHTTPException(404, f"No route {request.url.path}. {DISCOVERY}")
         return await http_exception_handler(request, error)
 
-    routers = (read_router(ctx), action_router(ctx), romm_proxy_router(ctx))
+    routers = [read_router(ctx), action_router(ctx), romm_proxy_router(ctx)]
+    if ctx.cfg.SYNCTHING_CONFIGURATOR:
+        routers.append(setup_router(ctx))
     for router in routers:
         app.include_router(router)
     # FastAPI 0.163+ nests included routers in app.routes, so list them from the routers themselves

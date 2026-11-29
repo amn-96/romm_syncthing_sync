@@ -7,13 +7,13 @@ name = "romm-sync"
 dynamic = ["version"]
 requires-python = ">=3.10"
 dependencies = [
-    "requests>=2.28.0",
-    "watchdog>=4.0.1",
-    "python-dotenv>=1.0.0",
-    "loguru>=0.7.0",
-    "pyyaml>=6.0",
-    "fastapi>=0.110.0",
-    "uvicorn>=0.29.0",
+    "requests>=2.34.2",
+    "watchdog>=7.1.1",
+    "python-dotenv>=1.2.4",
+    "loguru>=0.8.0",
+    "pyyaml>=6.0.4",
+    "fastapi>=0.165.0",
+    "uvicorn>=0.55.0",
 ]
 
 [tool.setuptools.dynamic]

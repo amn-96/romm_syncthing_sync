@@ -1,7 +1,7 @@
 """Classes for ROMM library and Local Library (saves/states).
 In general, these are one step abstracted over Game, so they operate on groups of Game at once."""
 from pathlib import Path
-from typing import List, Dict, Optional
+from typing import Iterable, List, Dict, Optional
 from collections import defaultdict
 from loguru import logger
 import glob
@@ -13,7 +13,7 @@ import yaml
 from .games_class import Game
 from .cores import add_user_cores, normalize_core, warn_unknown_folder
 from .romm_api_func import RommUser
-from .config import METADATA_FILE_FILTERS, get_config
+from .config import IGNORED_EXTENSIONS, METADATA_FILE_FILTERS, get_config
 
 
 class RetroGameServer:
@@ -101,10 +101,9 @@ class RetroGameServer:
     
     @classmethod
     def build_romm_library(cls,
-                           romm_user: RommUser, on_page=None):
-        """Factory method to instantiate a RetroGameServerClass with romm library info."""
-        data = romm_user.get_full_library(on_page)
-
+                           romm_user: RommUser, on_page=None, local_platforms: Iterable[str] | None = None):
+        """Factory method to instantiate a RetroGameServerClass with romm library info.
+        `local_platforms` (platform folder names) limits the read to the RomM platforms those folders map to."""
         # define the keys of the json response we want early
         library_columns = {
             'id': int,
@@ -118,13 +117,31 @@ class RetroGameServer:
             'path_cover_small': str
         }
 
-        # Strip all fields except essential ones
-        # Make sure that the data being processed is ONLY the necessary data.
-        library = [{k: v for k, v in item.items() if k in library_columns} for item in data['items']]
+        def trim(item: dict) -> dict:
+            """Strip all fields except essential ones, so full records are never held in memory."""
+            return {k: v for k, v in item.items() if k in library_columns}
 
-        platform_map = cls._load_platform_mapping()
+        server = cls(library=[], platform_map=cls._load_platform_mapping())
+        platform_ids = server._platform_ids(romm_user, local_platforms) if local_platforms else None
+        server.library = romm_user.get_full_library(on_page, platform_ids=platform_ids, trim=trim)['items']
+        return server
 
-        return cls(library=library, platform_map=platform_map)
+    def _platform_ids(self, romm_user: RommUser, local_platforms: Iterable[str]) -> list[int] | None:
+        """RomM platform ids for the local platform folders, or None to read the whole library (platform list unavailable,
+        or no folder maps to a RomM platform)."""
+        try:
+            slug_to_id = {p['slug']: p['id'] for p in romm_user.get_platforms()}
+        except Exception as e:
+            logger.warning(f"Could not list RomM platforms ({e}); reading the whole library.")
+            return None
+        ids = set()
+        for folder in local_platforms:
+            slug = self.get_romm_platform(folder) or folder
+            if slug in slug_to_id:
+                ids.add(slug_to_id[slug])
+            else:
+                logger.warning(f"Platform folder '{folder}' does not match any RomM platform.")
+        return sorted(ids) or None
 
     def count(self):
         return len(self.library)
@@ -225,6 +242,11 @@ class LocalLibrary:
                     logger.debug(f"  Added {game_name} to library")
 
     # region Utility Functions
+    def platform_folders(self) -> set[str]:
+        """Names of every platform folder in the sync folders, including ones with no games yet."""
+        return {d.name for sync_dir in self.sync_folders if sync_dir.is_dir() for d in sync_dir.iterdir()
+                if d.is_dir() and not any(f in d.name for f in METADATA_FILE_FILTERS)}
+
     def get_game(self, platform: str, game_name: str) -> Optional[Game]:
         """Get a game from the library by platform folder name and game name."""
         return self.games.get((platform, game_name))
@@ -360,6 +382,8 @@ class LibraryScanner:
                     continue
                 # Skip various metadata files and directories
                 if any(filter_str in file_path.name for filter_str in METADATA_FILE_FILTERS):
+                    continue
+                if file_path.suffix.lower() in IGNORED_EXTENSIONS:
                     continue
                 # a .png only belongs to the library as a state's screenshot; any other image would be pushed as a save
                 if file_path.suffix.lower() == ".png" and not LibraryScanner.STATE_SCREEN.match(file_path.name):

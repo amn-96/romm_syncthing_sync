@@ -136,6 +136,9 @@ As of now, the UI has no login. **Please keep it on your LAN only** and *do not 
 ### Warning
 With a two-way sync, this application now has the potential to *delete your saves*. Backups are always taken, placed in `/data/backup`, and no destructive operations will ever be taken without user intervention, but please do make your own backups and use Syncthing file versioning as cheap insurance. I am not responsible for anything you accidentally delete.
 
+### Not affiliated with RomM
+romm_sync is an unofficial, independent companion for [RomM](https://romm.app). It is not affiliated with, endorsed by, or part of the RomM project. The RomM logo shown in the web UI links to your own RomM instance and is used unmodified under the [RomM brand guidelines](https://docs.romm.app/5.4.0/about/brand-guidelines/) to show that this tool integrates with RomM.
+
 ## This is *still* not a full RomM client
 It will pull saves to your syncthing-managed library now but from there it's on you. This application is best for those who already have a working syncthing set up and want to link it with RomM or also use their own clients like Grout and Argosy.
 
