@@ -30,6 +30,10 @@ class SyncthingResolveRequest(BaseModel):
     keep: Literal["original", "conflict"]
 
 
+class LibraryDuplicateRequest(BaseModel):
+    keep: str = Field(description="Full path of the copy to keep, from /api/state duplicates[].paths; the other copies are backed up and removed")
+
+
 class SyncthingKeepCurrentRequest(BaseModel):
     paths: list[str] = Field(description="Full paths of the .sync-conflict copies to back up and remove")
 # endregion
@@ -53,27 +57,32 @@ class TrackedFile(BaseModel):
     emulator: str
     core: str | None
     status: FileStatus
-    note: str | None = Field(description="Why a held file was not downloaded")
+    note: str | None = Field(description="Why the file was not downloaded")
     last_synced: str | None
     screenshot: bool = Field(description="A state with a screenshot at /api/games/{rom_id}/screenshot")
-    add_local: dict[str, str | None] | bool = Field(description="For a held file: layout -> reason it is unavailable (null when free)")
+    add_local: dict[str, str | None] | bool = Field(description="For a RomM file not downloaded: layout -> reason it is unavailable (null when free)")
     local: Copy | None = Field(description="The sync-folder copy")
     romm: RommCopy | None = Field(description="RomM's copy")
 
 
 class SyncthingOriginal(BaseModel):
     path: str
-    modified_at: str
+    modified_at: str = Field(description="File mtime as the device reported it; can be stale, so not a measure of which copy is newer")
     size_bytes: int
+    hash: str = Field(description="md5 of the file")
+    last_synced: bool = Field(description="Holds the content last synced with RomM")
 
 
 class SyncthingConflict(BaseModel):
     path: str = Field(description="Full path of the .sync-conflict copy; send it to /api/syncthing-conflicts/resolve")
     file_name: str = Field(description="Name of the file it conflicts with")
     rom_id: int | None = Field(description="Game the original belongs to, null for a file the sync does not track")
-    device: str | None = Field(description="Syncthing device that made the conflict copy")
-    modified_at: str
+    device: str | None = Field(description="Syncthing device whose version became the conflict copy")
+    conflict_at: str = Field(description="When Syncthing made the conflict copy, from its file name")
+    modified_at: str = Field(description="File mtime as the device reported it; can be stale")
     size_bytes: int
+    hash: str = Field(description="md5 of the copy")
+    last_synced: bool = Field(description="Holds the content last synced with RomM")
     original: SyncthingOriginal = Field(description="The current file at the original path")
 
 

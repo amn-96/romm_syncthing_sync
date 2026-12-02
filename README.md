@@ -8,21 +8,21 @@ A utility for syncing emulator save files across your gaming devices and backing
 
 # Overview
 
-I've found that RomM is a nice way to have a "source of truth" for my game library but between the many different frontends available on android and the ever-evolving open source toolset, I wanted self-hosted curation of my gaming content that could work across Syncthing, frontends, linux devices, and any PC running RomM for in-browser emulation. 
+I've found that RomM is a nice way to have a "source of truth" for my game library but between the many different frontends available on Android and the ever-evolving open-source toolset, I wanted self-hosted curation of my gaming content that could work across Syncthing, frontends, Linux devices, and any PC running RomM for in-browser emulation.
 
-If you have multiple handhelds and devices of various form factors whose saves are kept in sync with syncthing and want a way to have those in RomM so you can switch back and forth at will, **romm_sync** might help! 
+If you have multiple handhelds and devices of various form factors whose saves are kept in sync with Syncthing and want a way to have those in RomM so you can switch back and forth at will, **romm_sync** might help!
 
-This all started when I set up Syncthing between my devices with Retroarch-based OS's (Android, MuOS, Knulli,...) and Minarch-based OS's (MinUI, NextUI) and none of the folders lined up properly and forced me into making a tedious Syncthing folder setup. Doable yes, but annoying. I had my RomM instance sitting right there and an opportunity to practice my Python for work so now...here we are.
+This all started when I set up Syncthing between my devices with RetroArch-based OSes (Android, muOS, Knulli, ...) and MinArch-based OSes (MinUI, NextUI). None of the folders lined up, which forced me into a tedious Syncthing folder setup. Doable, yes, but annoying. I had my RomM instance sitting right there and an opportunity to practice my Python for work, so here we are.
 
-## What you'll need:
+## What you'll need
 - A server or NAS of some kind that hosts a central file sync. I use and recommend Syncthing.
-- A self hosted instance of RomM that is accessible by the machine on which this app is deployed. **RomM 5.x is required** (device sync and `/content` downloads need it).
+- A self-hosted instance of RomM that is accessible by the machine on which this app is deployed. **RomM 5.x is required** (device sync and `/content` downloads need it).
 - Docker to deploy the app.
 
-## What this does:
+## What this does
 1. Gaming devices sync save files to a central location via Syncthing.
-2. `romm_sync` detects new/modified saves and states in this "local library"
-3. Matches the contents of your library with the content on your RomM instance.
+2. `romm_sync` detects new and modified saves and states in this "local library".
+3. Matches your library with the content on your RomM instance.
 4. Pushes new/changed files to RomM and, unless the sync folders are mounted read-only, pulls RomM-side changes (for example web player saves) back into the sync folders. Files changed on both sides are held for you to resolve in the Web UI.
 
 How sync decisions and edge cases are handled: [docs/SYNC_STRATEGY.md](docs/SYNC_STRATEGY.md).
@@ -37,11 +37,11 @@ Gaming Devices (RetroArch, etc.)
 ```
 
 ## Supported Folder Structures
-I wrote this mainly for my uses, so it's probably not taking every possible folder structure into account. It supports two specific flags in Retroarch's `Saving` settings menu.
+I wrote this mainly for my uses, so it's probably not taking every possible folder structure into account. It supports two specific settings in RetroArch's `Saving` menu.
 
-**"Sort Saves/States by Content Directory"**: Use this when you're not worried about core assignment. This is ok if you are in full control of your Retroarch config. 
+**"Sort Saves/States by Content Directory"**: Use this when you're not worried about core assignment. This is fine if you are in full control of your RetroArch config.
 
-If you are sharing with Minarch (MinUI, NextUI) or MuOS (Pickles) or use different cores for a given platform like mGBA and gPSP for Game Boy Advance, you may want to enable **Sort Saves/States by Core**. Enabling it is recommended in general: it keeps files organized and makes syncing with RomM's web player more seamless.
+If you are sharing with Minarch (MinUI, NextUI) or muOS (Pickles) or use different cores for a given platform like mGBA and gPSP for Game Boy Advance, you may want to enable **Sort Saves/States by Core**. Enabling it is recommended in general: it keeps files organized and makes syncing with RomM's web player more seamless.
 
 You can mix both, and a single library can have some files flat and some in core folders. Files in a core subfolder within a platform directory ("content directory") are sent to RomM with that core listed as their emulator.
 
@@ -61,7 +61,7 @@ Saves and states can live in one parent folder (`ALL_SYNC_FOLDER`) or in separat
 ```
 See the [Configuration Guide](CONFIGURATION_GUIDE.md#sync-folder-layouts) for the single vs separate parent layouts and [possible incompatibilities](CONFIGURATION_GUIDE.md#possible-incompatibilities).
 
-The implicit assumption here is that the game files (ROM, with one M) on your device are *already* the same files as the ROM's in your RomM library. Set up your RomM library before trying to run this app. If your platform folder names differ from RomM's, see [Platform mapping](CONFIGURATION_GUIDE.md#platform-mapping).
+The implicit assumption is that the game files (ROMs, with one M) on your device are *already* the same files as the ROMs in your RomM library. Set up your RomM library before trying to run this app. If your platform folder names differ from RomM's, see [Platform mapping](CONFIGURATION_GUIDE.md#platform-mapping).
 
 # Quickstart
 Download `docker-compose.yml`, `.env.example`, and `platform_mapping.yaml` to a directory of your choice. Rename `.env.example` to `.env` and set `env_file: .env` in the compose file (it works as written too). The compose file pulls the latest image and should not need other edits; everything is configured in `.env`.
@@ -92,7 +92,7 @@ cd {YOUR_DIRECTORY_OF_CHOICE}
 docker compose up -d
 ```
 
-That oughta be it...now it should just work™ and you should soon see all your saves and states in RomM!
+That should be it. Now it should just work™, and you should soon see all your saves and states in RomM!
 
 ## Web UI
 Open `http://<host>:8080`. It shows the last sync, files that changed on both sides ("Needs you"), both libraries, and a per-game history.
@@ -118,29 +118,29 @@ Files that differ between the two sides, downloads RomM can't deliver, and Synct
 <table>
   <tr>
     <th>Differences</th>
-    <th>Held RomM downloads</th>
+    <th>RomM files not downloaded</th>
     <th>Syncthing conflict copies</th>
   </tr>
   <tr>
     <td width="33%"><img src="docs/webgui-images/webgui_romm-differences-overview.png" alt="Files that differ from RomM's copy" /></td>
-    <td width="33%"><img src="docs/webgui-images/webgui_heldrommdownload-overview.png" alt="A held RomM download" /></td>
+    <td width="33%"><img src="docs/webgui-images/webgui_heldrommdownload-overview.png" alt="A RomM file not downloaded" /></td>
     <td width="33%"><img src="docs/webgui-images/webgui_syncthingconflict-overview.png" alt="Syncthing conflict copies" /></td>
   </tr>
 </table>
 
-The full walkthrough, including resolving differences and held downloads, is in [docs/WEBUI.md](docs/WEBUI.md). See [Web UI](CONFIGURATION_GUIDE.md#web-ui) for push-only vs two-way mode, conflict resolution, and the [history database](CONFIGURATION_GUIDE.md#history-database).
+The full walkthrough, including resolving differences and RomM files that were not downloaded, is in [docs/WEBUI.md](docs/WEBUI.md). See [Web UI](CONFIGURATION_GUIDE.md#web-ui) for push-only vs two-way mode, conflict resolution, and the [history database](CONFIGURATION_GUIDE.md#history-database).
 
 ### Security Notice
-As of now, the UI has no login. **Please keep it on your LAN only** and *do not expose the port* unless you know what you're doing and have your own proxy/auth setup. 
+As of now, the UI has no login. **Please keep it on your LAN only** and *do not expose the port* unless you know what you're doing and have your own proxy/auth setup.
 
 ### Warning
-With a two-way sync, this application now has the potential to *delete your saves*. Backups are always taken, placed in `/data/backup`, and no destructive operations will ever be taken without user intervention, but please do make your own backups and use Syncthing file versioning as cheap insurance. I am not responsible for anything you accidentally delete.
+With a two-way sync, this application now has the potential to *delete your saves*. Backups are always taken, placed in `/data/backup`, and no destructive operation is ever performed without user intervention, but please make your own backups and use Syncthing file versioning as cheap insurance. I am not responsible for anything you accidentally delete.
 
 ### Not affiliated with RomM
 romm_sync is an unofficial, independent companion for [RomM](https://romm.app). It is not affiliated with, endorsed by, or part of the RomM project. The RomM logo shown in the web UI links to your own RomM instance and is used unmodified under the [RomM brand guidelines](https://docs.romm.app/5.4.0/about/brand-guidelines/) to show that this tool integrates with RomM.
 
 ## This is *still* not a full RomM client
-It will pull saves to your syncthing-managed library now but from there it's on you. This application is best for those who already have a working syncthing set up and want to link it with RomM or also use their own clients like Grout and Argosy.
+It will pull saves to your Syncthing-managed library, but from there it's on you. This application is best for those who already have a working Syncthing setup and want to link it with RomM or also want to use their own clients like Grout and Argosy.
 
 # Known Issues
 See [Known issues](CONFIGURATION_GUIDE.md#known-issues).

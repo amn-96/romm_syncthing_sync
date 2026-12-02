@@ -41,7 +41,7 @@ Authentication type for RomM. Options are "http" or "api".
 
 Your API token for RomM. This is required when `ROMM_AUTH_TYPE`=api.
 
-You can get a token by clicking on your profile image in your RomM webUI (top right on the refreshed UI) --> "Client API Tokens" --> Create. `romm_sync` never writes to your ROM library, collections, or users. The only thing it deletes is a single save or state, when you press "Delete from RomM" on a held file in the web UI, and it backs that file up first. Limit the token to what it needs:
+You can get a token by clicking on your profile image in your RomM webUI (top right on the refreshed UI) --> "Client API Tokens" --> Create. `romm_sync` never writes to your ROM library, collections, or users. The only thing it deletes is a single save or state, when you press "Delete from RomM" on a RomM file that was not downloaded in the web UI, and it backs that file up first. Limit the token to what it needs:
 
 | Scope | Used for |
 |---|---|

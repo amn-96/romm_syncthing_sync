@@ -37,6 +37,47 @@ SCOPES = ("tree", "content", "content_core", "content_split_core")
 KIND_WORD = {"save": "save", "state": "state"}
 
 
+# ES-DE's default ROM folders (github.com/retrogamecorps/ES-DE-Directories), offered when RomM has no platforms to start from.
+# Its bios and emulators folders are not platforms.
+ESDE_FOLDERS = tuple("""
+    3do adam amiga amiga1200 amiga600 amigacd32 amstradcpc androidapps androidgames apple2 apple2gs arcade arcadia archimedes
+    arduboy astrocde atari2600 atari5200 atari7800 atari800 atarijaguar atarijaguarcd atarilynx atarist atarixe atomiswave
+    bbcmicro c64 cdimono1 cdtv chailove channelf coco colecovision consolearcade cps cps1 cps2 cps3 crvision daphne doom dos
+    dragon32 dreamcast easyrpg electron epic famicom fba fbneo fds flash fm7 fmtowns gamate gameandwatch gamecom gamegear gb gba
+    gbc gc genesis gmaster gx4000 intellivision j2me laserdisc lcdgames lowresnx lutro macintosh mame mark3 mastersystem megacd
+    megacdjp megadrive megadrivejp megaduck mess model2 model3 moto msx msx1 msx2 msxturbor multivision n3ds n64 n64dd naomi
+    naomi2 naomigd nds neogeo neogeocd neogeocdjp nes ngage ngp ngpc odyssey2 openbor oric palm pc pc88 pc98 pcarcade pcengine
+    pcenginecd pcfx pico8 plus4 pokemini ports ps2 ps3 ps4 psp psvita psx pv1000 quake samcoupe satellaview saturn saturnjp
+    scummvm scv sega32x sega32xjp sega32xna segacd sfc sg-1000 sgb snes snesna spectravideo steam stv sufami supergrafx
+    supervision supracan switch symbian tanodragon tg-cd tg16 ti99 tic80 to8 triforce type-x uzebox vectrex vic20 videopac
+    vircon32 virtualboy vpinball vsmile wasm4 wii wiiu windows windows3x windows9x wonderswan wonderswancolor x1 x68000 xbox
+    xbox360 zmachine zx81 zxspectrum
+""".split())
+FOLDER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+
+
+def init_library(roots: list[Path], platforms: list[str]) -> list[str]:
+    """Create the platform folders under each sync root. Returns the folders that did not exist yet."""
+    created = []
+    for root in dict.fromkeys(roots):
+        for platform in platforms:
+            path = root / platform
+            if not path.exists():
+                path.mkdir(parents=True)
+                created.append(str(path))
+    return created
+
+
+# staggered: only for folders that have no versioning; existing versioning is never changed
+VERSIONING = {"type": "staggered", "params": {"maxAge": "2592000", "cleanInterval": "3600"}, "cleanupIntervalS": 3600}  # server, 30 days
+DEVICE_VERSIONING = {**VERSIONING, "params": {"maxAge": "1209600", "cleanInterval": "3600"}}  # handheld, 14 days
+
+
+def versioned(folder: dict, fallback: dict = VERSIONING) -> dict:
+    """The folder's versioning if it has one, otherwise the fallback."""
+    return folder["versioning"] if folder.get("versioning", {}).get("type") not in (None, "", "none") else fallback
+
+
 def minui_tag(platform: str, core_id: str | None, platform_map: dict) -> str | None:
     """MinUI/NextUI pak tag for a platform folder (and core), from the platform map's aliases and cores.MINUI_TAGS.
 
@@ -251,6 +292,50 @@ class SyncthingSetup:
                                                      "label": folder["label"], "path": folder["path"], "overlaps": hits}
         return list(found.values())
 
+    def accept(self, units: list[Unit], server_id: str, device_id: str, bases: dict[str, str | None], name: str,
+               server_paths: dict[str, str], versioning: bool) -> tuple[list[str], list[str]]:
+        """On the device's own Syncthing: add each planned share under its folder id at the planned path, which is what accepting
+        it by hand does. Syncthing pairs it with the server's offer whenever the two connect, so this can run before the offer arrives.
+        A share the device already has, by id or by path, is left alone; `server_paths` (folder id -> server path) explains what holds a path.
+        With `versioning`, every planned share on the device, new or already there, gets DEVICE_VERSIONING unless it has versioning. Returns what was accepted, and what was skipped and why."""
+        snap = self.snapshot()
+        have_ids, have_paths = {f["id"]: f for f in snap["folders"]}, {f["path"].rstrip("/"): f for f in snap["folders"]}
+        defaults, done, skipped = None, [], []
+        for unit in units:
+            if device_id not in unit.devices:
+                continue
+            if unit.folder_id in have_ids:
+                if versioning and versioned(have_ids[unit.folder_id], DEVICE_VERSIONING) is DEVICE_VERSIONING:
+                    self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json={"versioning": DEVICE_VERSIONING})
+                    done.append(f"{name}: turned on file versioning for {unit.label}")
+                continue
+            if not bases.get(unit.kind):
+                skipped.append(f"{name}: skipped {unit.label}, this firmware has no known {unit.kind}s folder")
+                continue
+            if device_id in unit.unconfirmed:
+                why = "no core folder under states yet; play it once on a device, then apply again" if unit.kind == "state" and not unit.core \
+                    else "its folder name on this firmware is unknown"
+                skipped.append(f"{name}: skipped {unit.label}, {why}")
+                continue
+            path = str(PurePosixPath(bases[unit.kind], unit.targets[device_id]))
+            if path in have_paths:
+                held = have_paths[path]
+                if held["id"] in server_paths:
+                    where, sides = f"which syncs with {server_paths[held['id']]} on the server", "on both sides"
+                else:
+                    where, sides = "which is not shared from this server", "on the device"
+                skipped.append(f"{name}: {path} is currently shared via {held['label']}, {where}. Server source is expected to be {unit.path}. "
+                               f"Remove {held['label']} {sides} to allow server control.")
+                continue
+            defaults = defaults or self._call("GET", "/rest/config/defaults/folder")
+            devices = [{"deviceID": d} for d in dict.fromkeys([snap["my_id"], server_id])]
+            self._call("POST", "/rest/config/folders", json={**defaults, "id": unit.folder_id, "label": unit.label, "path": path,
+                                                             "type": "sendreceive", "devices": devices,
+                                                             **({"versioning": versioned(defaults, DEVICE_VERSIONING)} if versioning else {})})
+            have_paths[path] = {"id": unit.folder_id, "label": unit.label}
+            done.append(f"{name}: accepted {unit.label} at {path}")
+        return done, skipped
+
     def remove(self, removals: list[dict]) -> list[str]:
         """Take devices off folders. The folder and its files stay; the device just stops syncing it."""
         done = []
@@ -262,19 +347,27 @@ class SyncthingSetup:
         return done
 
     def apply(self, units: list[Unit], my_id: str) -> list[str]:
-        """Create missing folders and add devices to existing ones. Never removes a device or a folder."""
+        """Create missing folders and add devices to existing ones, and turn on versioning where a planned folder has none.
+        Never removes a device or a folder."""
         done = []
         defaults = None
         for unit in units:
             if unit.action == "create":
                 defaults = defaults or self._call("GET", "/rest/config/defaults/folder")
                 devices = [{"deviceID": d} for d in dict.fromkeys([my_id, *unit.devices])]
-                folder = {**defaults, "id": unit.folder_id, "label": unit.label, "path": unit.path, "type": "sendreceive", "devices": devices}
+                folder = {**defaults, "id": unit.folder_id, "label": unit.label, "path": unit.path, "type": "sendreceive", "devices": devices,
+                          "versioning": versioned(defaults)}
                 self._call("POST", "/rest/config/folders", json=folder)
                 done.append(f"created {unit.label} ({unit.path})")
-            elif unit.action == "share":
-                current = self._call("GET", f"/rest/config/folders/{unit.folder_id}")
-                devices = current["devices"] + [{"deviceID": d} for d in unit.add_devices]
-                self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json={"devices": devices})
+                continue
+            current = self._call("GET", f"/rest/config/folders/{unit.folder_id}")
+            change = {}
+            if unit.action == "share":
+                change["devices"] = current["devices"] + [{"deviceID": d} for d in unit.add_devices]
                 done.append(f"shared {unit.label} with {len(unit.add_devices)} more device(s)")
+            if versioned(current) is VERSIONING:
+                change["versioning"] = VERSIONING
+                done.append(f"turned on file versioning for {unit.label}")
+            if change:
+                self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json=change)
         return done

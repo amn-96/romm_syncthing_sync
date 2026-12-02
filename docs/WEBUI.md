@@ -23,7 +23,7 @@ The toggle in the top right switches between the two themes.
 - **Needs you.** One card per game with something open, sorted by the number of conflicts and then by the number of issues. The badge on the right is the total for that game. The chips list what kind of issues it has:
   - *conflict*: changed locally and in RomM since the last sync.
   - *difference*: both sides exist, the content differs, and there is no sync history to say which one is right.
-  - *held download*: a file that only exists in RomM and cannot be placed locally.
+  - *not downloaded*: a file that only exists in RomM and cannot be placed locally.
   - *Syncthing copy*: a `.sync-conflict` copy left by Syncthing.
   - *Not synced: N RomM matches*: the local game name matches several RomM games.
 - **Last Synced.** Under "Sync Overview": the games whose files moved most recently, newest first, as one row of small cards (cover, how long ago, number of saves and states, and a check or an exclamation mark if the game has an open issue). Only real transfers count, so a sync that found nothing to do adds nothing. Click a card to open the game. A phone shows up to three, a wide screen as many as fit.
@@ -88,7 +88,7 @@ Click a card in "Needs you" to open that game's issues. Each file is shown side 
 
 ![Conflict](webgui-images/webgui_conflict.png)
 
-The app has synced this file before, and since then it changed in the sync folder and in RomM. The side with the later modified time is marked **Newer**, but that is only a hint: the file is held until you choose, and a clock that is behind can make the older copy look newer.
+The app has synced this file before, and since then it changed in the sync folder and in RomM. Each side whose content differs from what was synced last time is marked **Changed since last sync**, judged by md5, not by modified time, which a device can report wrong (see [Sync strategy](SYNC_STRATEGY.md#android-stale-modified-time-bug)). The dates shown are the files' own, so they can mislead; the file is held until you choose.
 
 ### Differs, no sync history
 
@@ -96,11 +96,11 @@ The app has synced this file before, and since then it changed in the sync folde
 
 The app has never seen these two files agree, for example on a first run against a library that was already in RomM, so it cannot tell which side is right and will not guess. This is a one-time pick: after you choose, the file syncs normally. If the two sides turn out to have identical content, nothing is shown and the file is just recorded as in sync.
 
-### Held RomM downloads
+### RomM files not downloaded
 
-![Held RomM download](webgui-images/webgui_heldrommdownload-overview.png)
+![RomM file not downloaded](webgui-images/webgui_heldrommdownload-overview.png)
 
-A save or state that exists only in RomM (for example from the web player) is downloaded automatically when its destination is free. When it cannot be placed, it is held with the reason, here *No mgba core folder in gba*: the file has an emulator, but there is no core folder for it. The other reason is that the path is taken by a different file. **Add to Local** opens a dialog:
+A save or state that exists only in RomM (for example from the web player) is downloaded automatically when its destination is free. When it cannot be placed, it is listed as not downloaded, with the reason, here *No mgba core folder in gba*: the file has an emulator, but there is no core folder for it. The other reason is that the path is taken by a different file. **Add to Local** opens a dialog:
 
 - **Content Dir Only** puts the file in the platform folder.
 - **Content Dir + Core** puts it in the emulator's core folder, creating the folder if needed (offered only for files that have an emulator).
@@ -108,15 +108,15 @@ A save or state that exists only in RomM (for example from the web player) is do
 
 A choice is disabled when its destination already exists; nothing is ever overwritten.
 
-**Delete from RomM** is for a held file the sync-folder copy has moved past, for example a save a RomM client (Grout) uploaded before you kept playing on another device. It removes only RomM's copy, after saving it to the backup folder.
+**Delete from RomM** is for a RomM file that was not downloaded and that the sync-folder copy has moved past, for example a save a RomM client (Grout) uploaded before you kept playing on another device. It removes only RomM's copy, after saving it to the backup folder.
 
-A file RomM holds under a different name but with the same bytes as a sync-folder file (a RomM client uploading what Syncthing already synced) is never held: it is logged as a RomM client copy and the sync-folder copy is kept.
+A file RomM holds under a different name but with the same bytes as a sync-folder file (a RomM client uploading what Syncthing already synced) is never listed as not downloaded: it is logged as a RomM client copy and the sync-folder copy is kept.
 
 ### Syncthing conflict copies
 
 ![Syncthing conflicts](webgui-images/webgui_syncthingconflict-overview.png)
 
-When Syncthing finds a file changed on two devices, it keeps the loser as `*.sync-conflict-*`. These are listed under the game, with the current file on top and the copies below. The device name comes from the ID in the copy's file name. Syncthing's copies are never synced to RomM.
+When Syncthing finds a file changed on two devices, it keeps the loser as `*.sync-conflict-*`. These are listed under the game, with the current file on top and the copies below, most recently made first. The device name comes from the ID in the copy's file name, and "copy made" is the date and time in that name, which is when Syncthing created the copy. Each line shows size and md5, and **Last synced** marks the side holding the content romm_sync last synced with RomM. The files' own modified times are not shown or used: a device can report a stale one for a file it just overwrote (see [Sync strategy](SYNC_STRATEGY.md#android-stale-modified-time-bug)). Syncthing's copies are never synced to RomM.
 
 - **Use this copy** replaces the current file with that copy. The current file is backed up.
 - **Discard** removes that copy. It is backed up.
@@ -124,7 +124,7 @@ When Syncthing finds a file changed on two devices, it keeps the loser as `*.syn
 
 ![Confirming Keep current copy](webgui-images/webgui_syncthingconflict-resolve.png)
 
-Keep current copy asks for confirmation first and says how many files will be removed and how old the newest one is. Everything removed is written to `DATA_DIR/backups`, outside the sync folders, so Syncthing does not spread it.
+Keep current copy asks for confirmation first and says how many files will be removed, and whether any of them holds the last synced content. Everything removed is written to `DATA_DIR/backups`, outside the sync folders, so Syncthing does not spread it.
 
 ## 4. Push-only mode
 
@@ -140,7 +140,7 @@ In a modal, **Keep RomM copy** is greyed out because it would overwrite the sync
 
 ![Actions menu in push-only mode](webgui-images/webgui_pushonly-menu.png)
 
-The actions menu (top right) starts with a read-only **Server info** block (this app's version, the RomM version (checked every 30 minutes and each time the menu opens; a red ⚠ on the menu button means RomM did not answer) and a collapsible **Sync Configuration** list of the settings that shape the sync), then the server totals and the maintenance actions. In push-only mode "Pull changes from RomM" is disabled and a note explains why. Unlike two-way mode, push-only still decides what to upload by modified time, so see [Sync strategy](SYNC_STRATEGY.md#push-only) before relying on it.
+The actions menu (top right) starts with a read-only **Server info** block (this app's version, the RomM version (checked every 30 minutes and each time the menu opens; a red ⚠ on the menu button means RomM did not answer) and a collapsible **Sync Configuration** list of the settings that shape the sync), then the server totals and the maintenance actions. In push-only mode "Pull changes from RomM" is disabled and a note explains why. Unlike two-way mode, push-only still decides what to upload by modified time, so see [Sync strategy](SYNC_STRATEGY.md#push-only-and-force-push) before relying on it.
 
 ## 5. Also on the page
 
