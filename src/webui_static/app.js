@@ -32,7 +32,7 @@ const conflicts = () => filesWith("conflict");
 const differs = () => filesWith("differs");  // different content on both sides and no sync history to say which is newer
 const isOpen = (f) => f.status === "conflict" || f.status === "differs";
 const blocked = () => filesWith("blocked");  // RomM-only files that can't be downloaded without overwriting or guessing a folder
-const needCount = () => conflicts().length + differs().length + blocked().length + state.syncthing_conflicts.length + state.ambiguous.length;
+const needCount = () => conflicts().length + differs().length + blocked().length + state.syncthing_conflicts.length + state.ambiguous.length + state.duplicates.length;
 
 function byPlatform() {
   const groups = new Map();
@@ -74,7 +74,7 @@ const stem = (name) => name.replace(/(\.(srm|sav|sa\d|state\d*|auto|png|rtc|eep|
 // One entry per game: open conflicts, blocked downloads and Syncthing conflict copies, newest problem first.
 function needsGroups() {
   const groups = new Map();
-  const group = (key, init) => groups.get(key) || groups.set(key, { ...init, conflicts: [], differs: [], blocked: [], syncthing: [], ambiguous: null }).get(key);
+  const group = (key, init) => groups.get(key) || groups.set(key, { ...init, conflicts: [], differs: [], blocked: [], syncthing: [], library: [], ambiguous: null }).get(key);
   // Not synced until RomM has one game for the name; it stands in for the game, which has no RomM match of its own
   const ambiguousKey = (folder, name) => `amb:${folder}/${name}`;
   for (const a of state.ambiguous) {
@@ -92,7 +92,12 @@ function needsGroups() {
     const held = !game && groups.get(ambiguousKey(folder, stem(c.file_name)));
     (held || group(game ? game.rom_id : `st:${folder}/${stem(c.file_name)}`, { game, name: stem(c.file_name), folder })).syncthing.push(c);
   }
-  const total = (g) => g.conflicts.length + g.differs.length + g.blocked.length + g.syncthing.length + (g.ambiguous ? 1 : 0);
+  const byRom = new Map(state.games.map((g) => [g.rom_id, g]));
+  for (const d of state.duplicates) {
+    const game = byRom.get(d.rom_id);
+    group(game ? game.rom_id : `dup:${d.platform}/${stem(d.file_name)}`, { game, name: stem(d.file_name), folder: d.platform }).library.push(d);
+  }
+  const total = (g) => g.conflicts.length + g.differs.length + g.blocked.length + g.syncthing.length + g.library.length + (g.ambiguous ? 1 : 0);
   return [...groups.entries()].map(([key, g]) => ({ key: String(key), total: total(g), ...g }))
     .sort((a, b) => !!b.ambiguous - !!a.ambiguous || b.conflicts.length - a.conflicts.length || b.total - a.total || groupName(a).localeCompare(groupName(b)));
 }
@@ -100,8 +105,8 @@ const groupName = (g) => (g.game ? g.game.name : g.name);
 
 function groupCard(g) {
   const chips = (g.ambiguous ? `<span class="why">Not synced: ${g.ambiguous.roms.length} RomM matches</span>` : "") +
-    [[g.conflicts.length, "conflict"], [g.differs.length, "difference"], [g.blocked.length, "held download"], [g.syncthing.length, "Syncthing copy"]]
-    .filter(([n]) => n).map(([n, w], i) => `<span class="why ${i || !g.conflicts.length ? "soft" : ""}">${plural(n, w)}</span>`).join("");
+    [[g.conflicts.length, plural(g.conflicts.length, "conflict")], [g.differs.length, plural(g.differs.length, "difference")], [g.blocked.length, `${g.blocked.length} not downloaded`], [g.syncthing.length, plural(g.syncthing.length, "Syncthing copy")], [g.library.length, plural(g.library.length, "library conflict")]]
+    .filter(([n]) => n).map(([, label], i) => `<span class="why ${i || !g.conflicts.length ? "soft" : ""}">${label}</span>`).join("");
   const sub = g.game ? `${platIcon(g.game.platform_slug)}${esc(g.game.platform_name)}` : `Folder /${esc(g.folder)}`;
   return `<button class="conflict-card ${g.game ? "" : "plain"}" data-group="${esc(g.key)}">
       ${g.game ? img("cover", cover(g.game.cover), true) : ""}
@@ -118,13 +123,17 @@ function renderNeedsYou() {
   const orphans = state.orphans;
   const groups = needsGroups();
   const head = `<div class="section-head"><h2>Needs You</h2>${groups.length ? `<span class="count">${plural(needCount(), "issue")} in ${plural(groups.length, "game")}</span>` : ""}</div>`;
-  const orphanList = orphans.length ? `<div class="sub-head">No longer in RomM (history only)</div><ul class="info-list">
+  const orphanList = orphans.length ? `<div class="sub-head with-action"><span>No longer in RomM (history only)</span><button class="pill" data-clear-orphans>Clear</button></div><ul class="info-list">
       ${orphans.map((o) => `<li><strong>${esc(o.file_name)}</strong> (ROM ${o.rom_id}), last synced ${ago(o.last_ts)}. The game was removed or re-added in RomM.</li>`).join("")}</ul>` : "";
-  const duplicates = state.duplicates.length ? `<div class="sub-head">Same file in the platform folder and a core folder</div><ul class="info-list">
-      ${state.duplicates.map((d) => `<li><strong>${esc(d.file_name)}</strong> in ${esc(d.platform)}: ${d.folders.map((f) => (f === d.platform ? "platform folder" : esc(f))).join(", ")}. Only the newest copy is synced.</li>`).join("")}</ul>` : "";
+  if (state.syncthing_configurator && state.library_empty) {
+    $("#needs-you").innerHTML = `<div class="section-head"><h2>Empty Library</h2></div>
+      <div class="onboard-empty"><p>The sync folders have no platform folders yet. Create them here, then share them with your devices through Syncthing.</p>
+      <button class="pill use" data-onboard>Set up library</button></div>`;
+    return;
+  }
   $("#needs-you").innerHTML = head +
     (groups.length ? `<div class="conflict-grid">${groups.map(groupCard).join("")}</div>` : `<div class="empty-ok"><span class="pulse-dot"></span>Nothing to resolve. Both sides agree.</div>`) +
-    orphanList + duplicates;
+    orphanList;
 }
 
 function fileRow(game, file, side) {
@@ -321,7 +330,7 @@ function gameHead(game, subtitle) {
 // Tabler Icons outline glyphs (MIT), inlined so they work offline and take currentColor
 const glyph = (...paths) => `<svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths.map((d) => `<path d="${d}" />`).join("")}</svg>`;
 const CLOCK = glyph("M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0", "M12 7v5l3 3");
-const STATUS_PILLS = { synced: ["ok", "In Sync"], conflict: ["crit", "Conflicts"], differs: ["crit", "Conflicts"], blocked: ["held", "Held"] };
+const STATUS_PILLS = { synced: ["ok", "In Sync"], conflict: ["crit", "Conflicts"], differs: ["crit", "Conflicts"], blocked: ["held", "Not downloaded"] };
 
 function fileHead(file) {
   return `<div class="issue-head"><span class="kind">${file.kind}${file.core ? ` · ${esc(file.core)}` : ""}</span><span class="fname">${esc(file.file_name)}</span></div>`;
@@ -358,8 +367,8 @@ function statusRow(game, file, status = file.status) {
   document.addEventListener("contextmenu", (e) => { if (chipOf(e)) e.preventDefault(); });  // Android long-press menu
 }
 
-function copyLine(copy, newer) {
-  return `<span class="copy-when">${stamp(copy.modified_at)} <span class="dim">(${ago(copy.modified_at)})</span>${newer ? ` <span class="newer">Newer</span>` : ""}</span>
+function copyLine(copy, badge) {
+  return `<span class="copy-when">${stamp(copy.modified_at)} <span class="dim">(${ago(copy.modified_at)})</span>${badge ? ` <span class="newer">${badge}</span>` : ""}</span>
     <span class="dim">${esc(copy.device)} · ${kb(copy.size_bytes)}${copy.hash ? ` · <span class="mono">${esc(copy.hash.slice(0, 10))}</span>` : ""}</span>`;
 }
 
@@ -373,12 +382,13 @@ function keepButton(key, label, attrs, reason) {
 }
 
 function conflictIssue(game, file, firstSeen = false) {
-  const localNewer = new Date(file.local.modified_at) > new Date(file.romm.modified_at);
+  // by content against the last sync, not by mtime: a device can report a stale mtime for a file it just wrote
+  const changed = (side) => file.baseline?.[`${side}_hash`] && file[side].hash !== file.baseline[`${side}_hash`] ? "Changed since last sync" : "";
   const attrs = `data-rom="${game.rom_id}" data-file="${esc(file.file_name)}" data-emu="${esc(file.emulator)}" data-kind="${file.kind}"`;
   return `<div class="issue">${fileHead(file)}${statusRow(game, file)}
       <div class="compare ${firstSeen ? "grouped" : ""}">
-        ${issueSide("local", "Syncthing", copyLine(file.local, localNewer && !firstSeen), keepButton("local", "Keep Syncthing copy", attrs))}
-        ${issueSide("romm", "RomM", copyLine(file.romm, !localNewer && !firstSeen), keepButton("romm", "Keep RomM copy", attrs, state.push_only ? PUSH_ONLY_REASON : ""))}
+        ${issueSide("local", "Syncthing", copyLine(file.local, !firstSeen && changed("local")), keepButton("local", "Keep Syncthing copy", attrs))}
+        ${issueSide("romm", "RomM", copyLine(file.romm, !firstSeen && changed("romm")), keepButton("romm", "Keep RomM copy", attrs, state.push_only ? PUSH_ONLY_REASON : ""))}
       </div></div>`;
 }
 
@@ -400,13 +410,19 @@ function blockedIssue(game, file) {
 const bulkButton = (scope, label) =>
   state.push_only ? "" : `<div class="bulk-slot" data-scope="${esc(scope)}" data-label="${esc(label)}"><button class="pill" data-bulk="ask">${label}</button></div>`;
 
-// One block per original file: its current copy, then every conflict copy Syncthing kept for it, newest first.
+// One copy's line, without its mtime: a device can report a stale one for a file it just overwrote, so it can't say which is newer.
+// What can be trusted: when Syncthing made the conflict copy (from its name), size, md5, and whether it holds the last synced content.
+function stCopyLine(copy, label) {
+  return `<span class="copy-when">${esc(label)}${copy.last_synced ? ` <span class="newer">Last synced</span>` : ""}</span>
+    <span class="dim">${kb(copy.size_bytes)} · <span class="mono">${esc(copy.hash.slice(0, 10))}</span></span>`;
+}
+
+// One block per original file: its current copy, then every conflict copy Syncthing kept for it, most recently made first.
 function syncthingFile(copies, game) {
   const reason = state.push_only ? PUSH_ONLY_REASON : "";
-  const current = { ...copies[0].original, device: "Current file" };
-  const rows = [...copies].sort((x, y) => new Date(y.modified_at) - new Date(x.modified_at)).map((c) => `
+  const rows = [...copies].sort((x, y) => y.conflict_at.localeCompare(x.conflict_at)).map((c) => `
       <div class="st-copy">
-        <div class="copy">${copyLine({ modified_at: c.modified_at, size_bytes: c.size_bytes, device: c.device }, false)}</div>
+        <div class="copy">${stCopyLine(c, `${c.device} · copy made ${stamp(c.conflict_at)}`)}</div>
         <div class="st-actions">
           <button class="pill" data-keep="local" data-st="${esc(c.path)}" ${reason ? `disabled title="${esc(reason)}"` : ""}>Discard</button>
           <button class="pill use" data-keep="romm" data-st="${esc(c.path)}" ${reason ? `disabled title="${esc(reason)}"` : ""}>Use this copy</button>
@@ -418,7 +434,7 @@ function syncthingFile(copies, game) {
       ${file ? statusRow(game, file, "conflict") : ""}
       <div class="st-group">
         <div class="side compact local"><h4>Current file</h4>
-          <div class="st-copy first"><div class="copy">${copyLine(current, false)}</div>${bulkButton(copies[0].file_name, "Keep current copy")}</div></div>
+          <div class="st-copy first"><div class="copy">${stCopyLine(copies[0].original, "Current file")}</div>${bulkButton(copies[0].file_name, "Keep current copy")}</div></div>
         <div class="side compact st"><h4>${plural(copies.length, "conflict copy")}</h4>${rows}</div>
       </div>
     </div>`;
@@ -433,9 +449,24 @@ function syncthingSection(copies, game) {
 }
 
 function bulkConfirm(copies) {
-  const newest = copies.reduce((a, c) => (new Date(c.modified_at) > new Date(a.modified_at) ? c : a));
-  return `<div class="menu-confirm">This will delete all ${copies.length} sync-conflict files. The newest is from ${stamp(newest.modified_at)}. They will be backed up.
+  const synced = copies.filter((c) => c.last_synced).length;
+  return `<div class="menu-confirm">This will delete all ${copies.length} sync-conflict files${synced ? `, including ${plural(synced, "copy")} holding the content last synced with RomM` : ""}. They will be backed up.
     <div class="confirm-actions"><button class="no" data-bulk="cancel">No</button><button class="yes" data-bulk="yes">Yes</button></div></div>`;
+}
+
+// One block per duplicated file: every copy with its folder, newest first; keeping one backs up and removes the rest.
+function libraryIssue(d) {
+  const reason = state.push_only ? PUSH_ONLY_REASON : "";
+  const newest = d.copies.reduce((a, c) => (new Date(c.modified_at) > new Date(a.modified_at) ? c : a));
+  const rows = [...d.copies].sort((x, y) => new Date(y.modified_at) - new Date(x.modified_at)).map((c) => `
+      <div class="st-copy">
+        <div class="copy">${copyLine({ modified_at: c.modified_at, size_bytes: c.size_bytes, device: c.folder === d.platform ? "Platform folder" : `Core folder ${c.folder}` }, c === newest && "Newer")}</div>
+        <div class="st-actions"><button class="pill use" data-keep-dup="${esc(c.path)}" ${reason ? `disabled title="${esc(reason)}"` : ""}>Keep this copy</button></div>
+      </div>`).join("");
+  return `<div class="issue">
+      <div class="issue-head"><span class="kind">library</span><span class="fname">${esc(d.file_name)}</span></div>
+      <div class="side compact st">${rows}</div>
+    </div>`;
 }
 
 function openGroup(key) {
@@ -453,9 +484,10 @@ function openGroup(key) {
     section("Changed on both sides", g.conflicts.map((f) => conflictIssue(g.game, f))) +
     section("Differs, no sync history (a one-time pick, then they sync normally)", g.differs.map((f) => conflictIssue(g.game, f, true))) +
     (g.syncthing.length ? syncthingSection(g.syncthing, g.game) : "") +
-    section("Held RomM downloads", g.blocked.map((f) => blockedIssue(g.game, f))) +
+    section("RomM files not downloaded", g.blocked.map((f) => blockedIssue(g.game, f))) +
+    section("Library Conflicts (same file in the platform folder and a core folder; only the newest copy syncs)", g.library.map(libraryIssue)) +
     section("No Conflict", (g.game?.files ?? [])
-      .filter((f) => !isOpen(f) && f.status !== "blocked" && !g.syncthing.some((c) => c.file_name === f.file_name))
+      .filter((f) => !isOpen(f) && f.status !== "blocked" && ![...g.syncthing, ...g.library].some((c) => c.file_name === f.file_name))
       .map((f) => `<div class="issue">${fileHead(f)}${statusRow(g.game, f)}</div>`)), "wide");
   $(".scrim").onclick = (e) => {
     if (e.target.classList.contains("scrim") || e.target.classList.contains("close")) return closeModal();
@@ -467,6 +499,11 @@ function openGroup(key) {
     if (bulk === "yes") post("/api/syncthing-conflicts/keep-current", { paths: scoped.map((c) => c.path) },
       `Removed ${plural(scoped.length, "sync-conflict file")} (backed up)`, () => openGroup(key));
     if (bulk) return;
+    const dup = e.target.closest("[data-keep-dup]");
+    if (dup && !dup.disabled) {
+      return confirmAction("You are choosing <strong>Keep this copy</strong>. The other copies of this file will be moved to the backup folder.",
+        () => post("/api/library-duplicates/resolve", { keep: dup.dataset.keepDup }, `Kept ${dup.dataset.keepDup.split("/").slice(-2).join("/")}`, () => openGroup(key)));
+    }
     const addButton = e.target.closest("[data-add-local]");
     if (addButton && !addButton.disabled) return addLocalDialog(g, addButton.dataset, () => openGroup(key));
     const deleteButton = e.target.closest("[data-delete-romm]");
@@ -712,6 +749,8 @@ document.addEventListener("toggle", (e) => {
 
 document.addEventListener("click", (e) => {
   if (e.target.closest(".modal")) return;
+  if (e.target.closest("[data-onboard]")) return openOnboarding();
+  if (e.target.closest("[data-clear-orphans]")) return post("/api/orphans/dismiss", {}, "Cleared the list", () => {});
   const fold = e.target.closest("[data-fold]");
   if (fold) {
     const open = !fold.classList.contains("open");
@@ -844,7 +883,7 @@ async function setupCall(path, body) {
 
 const planBody = () => ({
   url: setup.url, api_key: setup.api_key, save_root: setup.roots.save, state_root: setup.roots.state,
-  assignments: chosen().map(([device, p]) => ({ device, profile: p.profile, platforms: sliced(p.profile) ? [...p.platforms] : null })),
+  assignments: chosen().map(([device, p]) => ({ device, profile: p.profile, platforms: sliced(p.profile) ? [...p.platforms] : null, url: p.url, api_key: p.api_key, versioning: p.versioning })),
   remove: [...setup.remove],
 });
 
@@ -866,13 +905,22 @@ function stepConnect() {
       <label>States root<input id="st-state-root" value="${esc(setup.roots.state)}" /><span class="dim">This app sees ${esc(r.state)}</span></label></div></details>` : ""}`;
 }
 
+const DEVICE_CREDS_TIP = "(Optional) Provide your device's Syncthing access credentials to automatically accept and configure the share initiated from your central server.";
+const DEVICE_VERSIONING_TIP = "Only takes effect when the device's Syncthing URL and API key are filled in. Every share this setup gives the device then keeps 14 days of staggered file versions there; shares that already have versioning keep their own.";
 function stepDevices() {
   const opts = (sel) => `<option value="">Firmware…</option>` + Object.entries(setup.info.profiles).map(([k, v]) => `<option value="${k}" ${k === sel ? "selected" : ""}>${esc(v.short)}</option>`).join("");
   return `<div class="dev-rows">${setup.info.devices.map((d) => {
     const p = setup.picks[d.id];
     return `<div class="dev-row ${p.on ? "on" : ""}"><label class="dev-name"><input type="checkbox" data-dev="${d.id}" ${p.on ? "checked" : ""} />
         <span><b>${esc(d.name)}</b><span class="dim"> · ${d.shares.length ? plural(d.shares.length, "share") : "no shares"}</span></span></label>
-      <select data-fw="${d.id}" ${p.on ? "" : "disabled"}>${opts(p.profile)}</select></div>`;
+      <select data-fw="${d.id}" ${p.on ? "" : "disabled"}>${opts(p.profile)}</select>
+      ${p.on ? `<div class="setup-grid dev-creds" title="${DEVICE_CREDS_TIP}">
+        <label>${esc(d.name)} Syncthing URL<input data-cred="url" data-for="${d.id}" value="${esc(p.url)}" placeholder="http://${esc(d.name.toLowerCase().replace(/\W+/g, "-"))}:8384" /></label>
+        <label>${esc(d.name)} Syncthing API Key<input data-cred="api_key" data-for="${d.id}" type="password" value="${esc(p.api_key)}" /></label>
+        <div class="dev-opts"><label class="dev-name" title="${DEVICE_VERSIONING_TIP}"><input type="checkbox" data-dev-versioning="${d.id}" ${p.versioning ? "checked" : ""} />
+          14 Day File Versioning (Recommended)</label>
+          <button class="pill" data-dev-check="${d.id}">Test connection</button>
+          ${p.check ? `<span class="${p.check.ok ? "ok" : "bad"}">${esc(p.check.message)}</span>` : ""}</div></div>` : ""}</div>`;
   }).join("")}</div>`;
 }
 
@@ -927,7 +975,7 @@ function stepConflicts() {
       <span class="lbl" title="${esc(c.overlaps.join(", "))}">Overlaps ${plural(c.overlaps.length, "new share")}</span></span></label>`).join("")}</div>`;
 }
 
-const REASONS = { "outside the RetroArch layout": "Off-Layout", "not in this plan": "Platform Not Picked", "whole root, but this firmware takes slices": "Whole Folder" };
+const REASONS = { "outside the RetroArch layout": "Off-Layout (Library)", "not in this plan": "Platform Not Picked", "whole root, but this firmware takes slices": "Whole Folder" };
 
 // One color per mapping: devices on the same firmware profile share it.
 const mapClass = (id) => `map${Object.keys(setup.info.profiles).indexOf(setup.picks[id].profile) % 4}`;
@@ -959,10 +1007,11 @@ function stepReview() {
   const keep = kept.length ? `<div class="grp">Kept</div>${kept.map((c) => `<div class="maprow"><div class="l"><code><span class="dot kept"></span>${esc(c.path.replace(setup.plan.server_base + "/", ""))}/</code>
       <span class="lbl">${esc(c.label)}<span class="tag warn" title="${esc(c.overlaps.join(", "))}">Overlaps ${plural(c.overlaps.length, "new share")}</span></span></div></div>`).join("")}` : "";
   const changes = units.filter((u) => u.action === "create" || u.action === "share").length + setup.remove.size;
+  // never disabled: the plan only sees the server, so a device may still have shares to accept; re-applying sends nothing that is already set
   return setupFlow(units) + `<div class="review">${tabs}
       <div class="legend"><span><span class="dot create"></span>New</span><span><span class="dot share"></span>Device Added</span><span><span class="dot ok"></span>Unchanged</span></div>
       ${group("save", "Saves")}${group("state", "States")}${rm}${keep}${skip}</div>`
-    + `<div class="step-actions"><button class="pill use" data-setup="apply" ${changes ? "" : "disabled"}>${changes ? `Apply ${plural(changes, "change")} to Syncthing` : "Nothing to change"}</button></div>`;
+    + `<div class="step-actions"><button class="pill use" data-setup="apply">${changes ? `Apply ${plural(changes, "change")} to Syncthing` : "Apply to Syncthing"}</button></div>`;
 }
 
 const STEP_BODIES = [stepConnect, stepDevices, stepPlatforms, stepConflicts, stepReview];
@@ -998,7 +1047,7 @@ async function setupNext() {
       if (!setup.roots.save) setup.roots = { ...setup.info.root_guess };
       for (const d of setup.info.devices) {
         const real = new Set(allPlatforms());  // existing off-layout shares (gba-mgba) are not platforms
-        setup.picks[d.id] ??= { on: false, profile: "", platforms: new Set(d.current.platforms.filter((p) => real.has(p))) };
+        setup.picks[d.id] ??= { on: false, profile: "", url: "", api_key: "", versioning: true, platforms: setup.onboarded ? real : new Set(d.current.platforms.filter((p) => real.has(p))) };
       }
     }
     setup.step += 1;
@@ -1017,7 +1066,7 @@ function openSetup() {
   const root = $("#modal-root");
   root.onclick = (e) => {
     const t = e.target;
-    if (t.classList.contains("scrim") || t.classList.contains("close")) { root.onclick = root.onchange = null; return closeModal(); }
+    if (t.classList.contains("scrim") || t.classList.contains("close")) { root.onclick = root.onchange = root.oninput = null; return closeModal(); }
     if (t.closest("[data-setup=next]")) return setupNext();
     const go = t.closest("[data-goto]");
     if (go) { readInputs(); setup.step = Number(go.dataset.goto); setup.error = ""; return renderSetup(); }
@@ -1027,19 +1076,97 @@ function openSetup() {
     if (bulk) { setup.picks[bulk.dataset.bulkDev].platforms = new Set(bulk.dataset.all === "1" ? allPlatforms() : []); return renderSetup(); }
     if (t.dataset.conflict) { setup.remove[t.checked ? "add" : "delete"](t.dataset.conflict); return renderSetup(); }
     if (t.dataset.reviewDev) { setup.reviewDev = t.dataset.reviewDev; return renderSetup(); }
+    if (t.dataset.devCheck) {
+      const p = setup.picks[t.dataset.devCheck];
+      p.check = { ok: false, message: "checking…" }; renderSetup();
+      setupCall("device-check", { device: t.dataset.devCheck, url: p.url, api_key: p.api_key })
+        .then((check) => { p.check = check; }, (error) => { p.check = { ok: false, message: error.message }; })
+        .finally(renderSetup);
+      return;
+    }
     if (t.closest("[data-setup=apply]")) {
       return confirmAction(`Send these changes to the central Syncthing? New folders are created and devices are added.${setup.remove.size ? ` ${plural(setup.remove.size, "device")} taken off a folder; no files are deleted.` : ""}`, async () => {
         try {
-          toast((await setupCall("apply", planBody())).message);
+          const applied = await setupCall("apply", planBody());
+          toast(applied.message);
+          setup.error = applied.problems.join("\n");
           setup.plan = await setupCall("plan", planBody());
         } catch (error) { setup.error = error.message; }
         renderSetup();
       });
     }
   };
+  root.oninput = (e) => {  // typed credentials go straight to the pick; a re-render here would drop the caret
+    const t = e.target;
+    if (t.dataset.cred) { setup.picks[t.dataset.for][t.dataset.cred] = t.value.trim(); delete setup.picks[t.dataset.for].check; }
+  };
   root.onchange = (e) => {
     const t = e.target;
     if (t.dataset.dev) { setup.picks[t.dataset.dev].on = t.checked; return renderSetup(); }
     if (t.dataset.fw) { setup.picks[t.dataset.fw].profile = t.value; return renderSetup(); }
+    if (t.dataset.devVersioning) setup.picks[t.dataset.devVersioning].versioning = t.checked;
   };
+}
+
+// --- Onboarding (prototype, same flag): an empty library picks its platform folders, creates them, then hands off to the Syncthing setup ---
+const onboard = { lists: null, source: "romm", picked: new Set(), anchor: null, busy: false, error: "" };
+const onboardList = () => onboard.lists[onboard.source];
+
+function renderOnboarding() {
+  if (!onboard.lists) return modal(`<div class="setup"><p class="dim">Loading platforms…</p></div>`, "wide");
+  const list = onboardList();
+  const tabs = `<div class="seg">${[["romm", `From RomM (${onboard.lists.romm.length})`], ["esde", "ES-DE folders"]]
+    .map(([k, label]) => `<button class="${k === onboard.source ? "on" : ""}" data-source="${k}" ${k === "romm" && !onboard.lists.romm.length ? "disabled" : ""}>${label}</button>`).join("")}</div>`;
+  const chips = list.map((p, i) => `<button class="tog ${onboard.picked.has(p.folder) ? "on" : ""}" data-i="${i}" title="${esc(p.folder)}/">${esc(p.name)}</button>`).join("");
+  modal(`<div class="setup onboard"><div class="modal-head" style="grid-template-columns:1fr auto"><div><h3>Set Up Library</h3>
+      <div class="meta">Pick the platforms to create folders for, in both the saves and states folders. Shift-click selects a range.</div></div>
+      <button class="pill close">Close</button></div>
+    ${tabs}<div class="plat-head"><span class="dim">${onboard.picked.size} of ${list.length} selected</span>
+      <span class="plat-bulk"><button class="link" data-all="1">Select all</button><button class="link" data-all="0">None</button></span></div>
+    <div class="chips">${chips}</div>
+    ${onboard.error ? `<p class="hazard">${esc(onboard.error)}</p>` : ""}
+    <div class="step-actions"><button class="pill use" data-create ${onboard.picked.size && !onboard.busy ? "" : "disabled"}>
+      ${onboard.busy ? "Creating…" : `Create ${plural(onboard.picked.size, "folder")} and set up Syncthing`}</button></div></div>`, "wide");
+}
+
+async function openOnboarding() {
+  renderOnboarding();
+  const root = $("#modal-root");
+  root.onclick = async (e) => {
+    if (!$(".onboard")) return;  // a modal opened later (Escape closed this one) brings its own handler
+    const t = e.target;
+    if (t.classList.contains("scrim") || t.classList.contains("close")) { root.onclick = null; return closeModal(); }
+    const source = t.closest("[data-source]");
+    if (source) { onboard.source = source.dataset.source; onboard.picked.clear(); onboard.anchor = null; return renderOnboarding(); }
+    if (t.dataset.all) { onboard.picked = new Set(t.dataset.all === "1" ? onboardList().map((p) => p.folder) : []); return renderOnboarding(); }
+    const chip = t.closest("[data-i]");
+    if (chip) {
+      const i = Number(chip.dataset.i), list = onboardList();
+      if (e.shiftKey && onboard.anchor != null) {  // range takes the anchor's on/off state, like a file manager
+        const on = onboard.picked.has(list[onboard.anchor].folder);
+        for (let j = Math.min(i, onboard.anchor); j <= Math.max(i, onboard.anchor); j++) onboard.picked[on ? "add" : "delete"](list[j].folder);
+      } else {
+        onboard.picked.has(list[i].folder) ? onboard.picked.delete(list[i].folder) : onboard.picked.add(list[i].folder);
+        onboard.anchor = i;
+      }
+      return renderOnboarding();
+    }
+    if (t.closest("[data-create]")) {
+      onboard.busy = true; onboard.error = ""; renderOnboarding();
+      try {
+        toast((await setupCall("init-library", { platforms: [...onboard.picked] })).message);
+        root.onclick = null;
+        await load();
+        setup.onboarded = true;
+        return openSetup();
+      } catch (error) { onboard.error = error.message; }
+      onboard.busy = false; renderOnboarding();
+    }
+  };
+  if (!onboard.lists) {
+    onboard.lists = await (await fetch("/api/syncthing-setup/platforms")).json();
+    onboard.source = onboard.lists.romm.length ? "romm" : "esde";
+    if (onboard.source === "romm") onboard.picked = new Set(onboard.lists.romm.map((p) => p.folder));
+    renderOnboarding();
+  }
 }

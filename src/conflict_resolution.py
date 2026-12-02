@@ -102,6 +102,13 @@ class ConflictResolution:
         self.sync.store.delete_library_row(row)
         logger.info(f"Deleted {file_name} from RomM (backup: {backup_path.name})")
 
+    def resolve_library_duplicate(self, keep: Path, others: list[Path]) -> None:
+        """Keep one copy of a file that sits in both the platform folder and a core folder; the others move to the backup folder."""
+        for path in others:
+            self._backup(0, path.name, path.read_bytes())
+            path.unlink()
+        logger.info(f"Kept {keep} over {len(others)} duplicate(s) in other folders")
+
     def resolve_syncthing_conflict(self, conflict_path: Path, original_path: Path, keep: str) -> None:
         """keep "original" or "conflict" copy; the other one moves to the backup folder. A state's screenshot copy follows the same choice."""
         if screenshot := LibraryScanner.screenshot_conflict(conflict_path, original_path):

@@ -21,13 +21,15 @@ from .syncthing import SyncthingResolver
 if TYPE_CHECKING:
     from .store import Store
 
-_md5_cache: dict[tuple[Path, int, int], str] = {}
+_md5_cache: dict[tuple[Path, int, int, int], str] = {}
 
 
 def file_md5(path: Path) -> str:
     """md5 is the algorithm RomM uses for a save's content_hash."""
     stat = path.stat()
-    cache_key = (path, stat.st_mtime_ns, stat.st_size)
+    # ctime too: a device can deliver new content under an old mtime and the same size (see SYNC_STRATEGY.md, Android stale-modified-time bug), but any write
+    # on this disk moves ctime, and nothing can set it back
+    cache_key = (path, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns)
     if cache_key not in _md5_cache:
         with open(path, "rb") as f:
             _md5_cache[cache_key] = hashlib.file_digest(f, "md5").hexdigest()
@@ -124,8 +126,9 @@ class TwoWaySync:
         return self.romm_hashes[cache_key]
 
     def verdict(self, rom_id: int, kind: str, local: SaveFile | SaveState, romm: SaveFile | SaveState) -> str | None:
-        """"conflict" (both sides changed since the last sync), "pull" (only RomM changed), "differs" (different content
-        and no sync history to say which side is right) or None."""
+        """"conflict" (both sides changed since the last sync), "pull" (only RomM changed), "push" (only the local copy
+        changed), "differs" (different content and no sync history to say which side is right) or None.
+        Changes are content changes (md5), never mtimes, which a device can get wrong."""
         negotiated_action = self.negotiated.get((rom_id, local.path.name), {}).get("action") if kind == "save" else None
         if negotiated_action == "conflict":
             return "conflict"
@@ -148,7 +151,9 @@ class TwoWaySync:
         if (local_changed and romm_changed) or (local_changed and negotiated_action == "download") \
                 or (romm_changed and negotiated_action == "upload"):
             return "conflict"
-        return "pull" if romm_changed else None
+        if romm_changed:
+            return "pull"
+        return "push" if local_changed else None
     # endregion
 
     # region file changes

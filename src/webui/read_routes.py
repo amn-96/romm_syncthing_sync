@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, Response
 
 from ..config import LoggingConfig
 from ..sync_orchestrator import SYNC_PROGRESS
+from ..syncthing_setup import subdirs
 from .schemas import FILE_STATUSES, FileStatus, Game, GameSummary, HistoryEvent, LastSync, Progress, RommStatus, StatusSummary, SyncthingConflict, errors
 from .views import SYNC_VERSION, WebContext, listed, screenshot_of
 
@@ -28,11 +29,12 @@ def read_router(ctx: WebContext) -> APIRouter:
         filesystem = ctx.filesystem_state()
         unmatched = [game | {"files": files} for game in store.kv_get("unmatched") or [] if (files := [f for f in game["files"] if listed(f)])]
         body = json.dumps(jsonable_encoder({
-            "push_only": not engine.writable, "syncthing_configurator": cfg.SYNCTHING_CONFIGURATOR, "sync_mode": cfg.SYNC_MODE, "romm_url": cfg.ROMM_PUBLIC_URL, "user": ctx.romm_user,
+            "push_only": not engine.writable, "syncthing_configurator": cfg.SYNCTHING_CONFIGURATOR,
+            "library_empty": cfg.SYNCTHING_CONFIGURATOR and not any(subdirs(d) for d in cfg.sync_dirs), "sync_mode": cfg.SYNC_MODE, "romm_url": cfg.ROMM_PUBLIC_URL, "user": ctx.romm_user,
             "server_info": {"sync_version": SYNC_VERSION, "config": ctx.sync_configuration()},
             "last_sync": ctx.last_sync(games), "recent": store.recent_moves(RECENT_GAMES), "games": games,
             "syncthing_conflicts": filesystem["syncthing_conflicts"],
-            "orphans": [o for o in store.kv_get("orphans") or [] if listed(o["file_name"])], "ambiguous": store.kv_get("ambiguous") or [],
+            "orphans": ctx.orphans(), "ambiguous": store.kv_get("ambiguous") or [],
             "unmatched": unmatched, "duplicates": filesystem["duplicates"], "backups": filesystem["backups"],
             "romm_library": store.kv_get("romm_library") or {"roms": 0, "size_bytes": 0}}), separators=(",", ":")).encode()
         etag = f'"{hashlib.sha1(body).hexdigest()}"'

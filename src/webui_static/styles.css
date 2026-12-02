@@ -2,6 +2,7 @@
 /* Colors follow RomM's palette (frontend/src/styles/tokens.css in rommapp/romm). */
 
 :root {
+  color-scheme: light;
   --bg: #f5f5fa;
   --surface: rgba(255, 255, 255, 0.66);
   --surface-solid: #ffffff;
@@ -44,6 +45,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #07070f;
   --surface: rgba(255, 255, 255, 0.055);
   --surface-solid: #14131f;
@@ -653,7 +655,7 @@ body:has(#modal-root > *) { overflow: hidden; }
 
 /* --- Syncthing setup (prototype): a stepped wizard; done steps collapse to one line --- */
 .setup .dim { color: var(--text-dim); font-size: 12.5px; }
-.setup .hazard { color: var(--crit-deep); margin-top: 10px; }
+.setup .hazard { color: var(--crit-deep); margin-top: 10px; white-space: pre-line; }
 .setup .mono { font-family: var(--font-mono); font-size: 12.5px; }
 .step { border-top: 1px solid var(--hairline); padding: 14px 0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .step .num { width: 24px; height: 24px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 12px; font-weight: 700; background: var(--chip-bg); color: var(--text-dim); flex-shrink: 0; }
@@ -676,11 +678,17 @@ body:has(#modal-root > *) { overflow: hidden; }
   border-radius: 10px; padding: 8px 10px; min-width: 0;
 }
 .setup select:disabled { opacity: 0.4; }
+.setup select option { background: var(--surface-solid); color: var(--text); }
 .st-adv { margin: 4px 0 10px; } .st-adv summary { cursor: pointer; font-size: 13px; color: var(--text-dim); margin-bottom: 10px; }
 .dev-rows { display: grid; gap: 6px; }
 .dev-row { display: grid; grid-template-columns: 1fr 200px; gap: 12px; align-items: center; padding: 8px 12px; border-radius: 12px; background: var(--chip-bg); }
 .dev-row:not(.on) { opacity: 0.72; }
 .dev-row.on { box-shadow: inset 0 0 0 1px var(--mark-sync); opacity: 1; }
+.dev-creds { grid-column: 1 / -1; margin: 4px 0 2px; }
+.dev-opts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 13px; }
+.setup-grid .dev-opts .dev-name { flex-direction: row; gap: 8px; font-size: 13px; color: var(--text-dim); }
+.dev-opts .ok { color: var(--ok); }
+.dev-opts .bad { color: var(--crit); }
 @media (max-width: 640px) { .dev-row { grid-template-columns: 1fr; } }
 .dev-name { display: flex; gap: 10px; align-items: center; cursor: pointer; font-size: 14px; min-width: 0; }
 .dev-name input, .pick input { accent-color: var(--mark-sync); }
@@ -717,10 +725,10 @@ body:has(#modal-root > *) { overflow: hidden; }
 .flow-legend .warn::before { border-color: var(--st); }
 /* Review step: one tab per device, rows map server folder -> device folder; color = firmware mapping */
 .review { display: grid; gap: 10px; }
-.review .seg { display: flex; flex-wrap: wrap; gap: 2px; background: var(--chip-bg); border-radius: 10px; padding: 3px; }
-.review .seg button { flex: 1; border: 0; background: none; color: var(--text-dim); font: 600 13px var(--font-ui); padding: 7px 8px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+.review .seg, .onboard .seg { display: flex; flex-wrap: wrap; gap: 2px; background: var(--chip-bg); border-radius: 10px; padding: 3px; }
+.review .seg button, .onboard .seg button { flex: 1; border: 0; background: none; color: var(--text-dim); font: 600 13px var(--font-ui); padding: 7px 8px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
 .review .seg .n { font-weight: 500; opacity: 0.7; margin-left: 5px; }
-.review .seg button.on { background: var(--surface-solid); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15); }
+.review .seg button.on, .onboard .seg button.on { background: var(--surface-solid); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15); }
 .review .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--text-dim); }
 .review .grp { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: 11.5px; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-faint); margin-top: 6px; }
 .review .grp code { text-transform: none; letter-spacing: 0; font-weight: 400; }
@@ -752,3 +760,7 @@ body:has(#modal-root > *) { overflow: hidden; }
 .map2-text { color: var(--map2); }
 .map3-text { color: var(--map3); }
 .dot.kept { background: var(--st); }
+.onboard-empty { padding: 18px 20px; border-radius: 16px; background: var(--surface-flat); box-shadow: var(--shadow-card); display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.onboard-empty p { margin: 0; color: var(--text-dim); }
+.setup .tog { user-select: none; -webkit-user-select: none; }
+.onboard .seg { margin-bottom: 12px; } .onboard .seg button:disabled { opacity: 0.4; cursor: default; }

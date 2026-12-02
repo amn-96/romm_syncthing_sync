@@ -30,5 +30,6 @@ Every action backs up whatever it replaces or removes. All of them are POST with
 - `conflict` or `differs`: POST /api/conflicts/resolve with `keep` set to `local` (sync-folder copy) or `romm`. Compare `modified_at`, `device` and `size_bytes` of the two copies first. The newer time is only a hint, because device clocks drift.
 - `blocked`: POST /api/blocked/add-local to place it, or POST /api/blocked/delete-romm when the sync-folder copy has moved past it.
 - Syncthing conflict copy: POST /api/syncthing-conflicts/resolve with its `path` and `keep` set to `original` or `conflict`.
+- Same file in a platform folder and a core folder (`duplicates` in /api/state): POST /api/library-duplicates/resolve with `keep` set to the path to keep; the other copies are backed up and removed.
 
 Recommend a choice to the user before you change anything: these actions change their save files.
