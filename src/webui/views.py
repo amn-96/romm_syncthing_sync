@@ -112,9 +112,11 @@ class WebContext:
                 continue
             synced = synced_hash(original)
             stamp = LibraryScanner.SYNC_CONFLICT_PATTERN.match(conflict.name)["stamp"]
-            conflicts.append({**side(conflict, synced), "file_name": original.name, "rom_id": (rows.get(str(original)) or {}).get("rom_id"),
+            copy = side(conflict, synced)
+            current = side(original, synced)
+            conflicts.append({**copy, "identical": copy["hash"] == current["hash"], "file_name": original.name, "rom_id": (rows.get(str(original)) or {}).get("rom_id"),
                               "device": device_names.get(device, device), "conflict_at": datetime.strptime(stamp, "%Y%m%d-%H%M%S").isoformat(),
-                              "original": side(original, synced)})
+                              "original": current})
         return conflicts
 
     def library_duplicates(self) -> list[dict]:

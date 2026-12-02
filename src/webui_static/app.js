@@ -19,6 +19,8 @@ function ago(iso) {
 }
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const stamp = (iso) => new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const conflictStamp = (iso) => { const at = new Date(iso);
+  return `${at.toLocaleDateString([], { dateStyle: "medium" })} at ${at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}`; };
 // phones print 24h: the card row is tight next to a wide screenshot, and "00:07" is shorter than "12:07 AM"
 const shortStamp = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", ...(sheetLayout.matches && { hourCycle: "h23" }),
   year: new Date(iso).getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
@@ -413,7 +415,7 @@ const bulkButton = (scope, label) =>
 // One copy's line, without its mtime: a device can report a stale one for a file it just overwrote, so it can't say which is newer.
 // What can be trusted: when Syncthing made the conflict copy (from its name), size, md5, and whether it holds the last synced content.
 function stCopyLine(copy, label) {
-  return `<span class="copy-when">${esc(label)}${copy.last_synced ? ` <span class="newer">Last synced</span>` : ""}</span>
+  return `<span class="copy-when">${esc(label)}${copy.identical ? ` <span class="newer">Identical to current file</span>` : copy.last_synced ? ` <span class="newer">Last synced</span>` : ""}</span>
     <span class="dim">${kb(copy.size_bytes)} · <span class="mono">${esc(copy.hash.slice(0, 10))}</span></span>`;
 }
 
@@ -422,7 +424,7 @@ function syncthingFile(copies, game) {
   const reason = state.push_only ? PUSH_ONLY_REASON : "";
   const rows = [...copies].sort((x, y) => y.conflict_at.localeCompare(x.conflict_at)).map((c) => `
       <div class="st-copy">
-        <div class="copy">${stCopyLine(c, `${c.device} · copy made ${stamp(c.conflict_at)}`)}</div>
+        <div class="copy">${stCopyLine(c, `${c.device} · ${conflictStamp(c.conflict_at)}`)}</div>
         <div class="st-actions">
           <button class="pill" data-keep="local" data-st="${esc(c.path)}" ${reason ? `disabled title="${esc(reason)}"` : ""}>Discard</button>
           <button class="pill use" data-keep="romm" data-st="${esc(c.path)}" ${reason ? `disabled title="${esc(reason)}"` : ""}>Use this copy</button>

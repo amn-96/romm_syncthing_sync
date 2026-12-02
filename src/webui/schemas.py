@@ -83,6 +83,7 @@ class SyncthingConflict(BaseModel):
     size_bytes: int
     hash: str = Field(description="md5 of the copy")
     last_synced: bool = Field(description="Holds the content last synced with RomM")
+    identical: bool = Field(description="Same content as the current file, so there is nothing to choose between")
     original: SyncthingOriginal = Field(description="The current file at the original path")
 
 
