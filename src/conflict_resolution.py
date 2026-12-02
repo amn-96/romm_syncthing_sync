@@ -114,9 +114,13 @@ class ConflictResolution:
         if screenshot := LibraryScanner.screenshot_conflict(conflict_path, original_path):
             self.resolve_syncthing_conflict(screenshot, Path(f"{original_path}.png"), keep)
         if keep == "original":
-            self._backup(0, conflict_path.name, conflict_path.read_bytes())
+            backup_path = self._backup(0, conflict_path.name, conflict_path.read_bytes())
             conflict_path.unlink()
         else:
             if original_path.exists():  # only a screenshot can be missing: the local state may never have had one
-                self._backup(0, original_path.name, original_path.read_bytes())
+                backup_path = self._backup(0, original_path.name, original_path.read_bytes())
+            else:
+                backup_path = None
             os.replace(conflict_path, original_path)
+        backup_note = f"backup: {backup_path.name}" if backup_path else "nothing to back up"
+        logger.info(f"Resolved Syncthing conflict {conflict_path.name}: kept the {keep} copy of {original_path.name} ({backup_note})")
