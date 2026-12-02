@@ -528,11 +528,13 @@ class LibraryScanner:
         duplicates = []
         for sync_dir in sync_dirs:
             for platform_dir in sorted(d for d in sync_dir.iterdir() if d.is_dir() and not d.name.startswith(".")):
-                folders_by_name = defaultdict(set)
+                paths_by_name = defaultdict(list)
                 for file_path in LibraryScanner._collect_games(platform_dir):
-                    folders_by_name[file_path.name].add(file_path.parent.name)
-                duplicates += [{"platform": platform_dir.name, "file_name": name, "folders": sorted(folders)}
-                               for name, folders in sorted(folders_by_name.items()) if platform_dir.name in folders and len(folders) > 1]
+                    paths_by_name[file_path.name].append(file_path)
+                duplicates += [{"platform": platform_dir.name, "file_name": name, "folders": sorted(p.parent.name for p in paths),
+                                "paths": [str(p) for p in sorted(paths, key=lambda p: p.parent.name)]}
+                               for name, paths in sorted(paths_by_name.items())
+                               if platform_dir in {p.parent for p in paths} and len(paths) > 1]
         return duplicates
 
     # RomM - LocalLibrary interface

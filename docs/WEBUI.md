@@ -88,7 +88,7 @@ Click a card in "Needs you" to open that game's issues. Each file is shown side 
 
 ![Conflict](webgui-images/webgui_conflict.png)
 
-The app has synced this file before, and since then it changed in the sync folder and in RomM. The side with the later modified time is marked **Newer**, but that is only a hint: the file is held until you choose, and a clock that is behind can make the older copy look newer.
+The app has synced this file before, and since then it changed in the sync folder and in RomM. Each side whose content differs from what was synced last time is marked **Changed since last sync**, judged by md5, not by modified time, which a device can report wrong (see [Sync strategy](SYNC_STRATEGY.md#android-stale-modified-time-bug)). The dates shown are the files' own, so they can mislead; the file is held until you choose.
 
 ### Differs, no sync history
 
@@ -116,7 +116,7 @@ A file RomM holds under a different name but with the same bytes as a sync-folde
 
 ![Syncthing conflicts](webgui-images/webgui_syncthingconflict-overview.png)
 
-When Syncthing finds a file changed on two devices, it keeps the loser as `*.sync-conflict-*`. These are listed under the game, with the current file on top and the copies below. The device name comes from the ID in the copy's file name. Syncthing's copies are never synced to RomM.
+When Syncthing finds a file changed on two devices, it keeps the loser as `*.sync-conflict-*`. These are listed under the game, with the current file on top and the copies below, most recently made first. The device name comes from the ID in the copy's file name, and "copy made" is the date and time in that name, which is when Syncthing created the copy. Each line shows size and md5, and **Last synced** marks the side holding the content romm_sync last synced with RomM. The files' own modified times are not shown or used: a device can report a stale one for a file it just overwrote (see [Sync strategy](SYNC_STRATEGY.md#android-stale-modified-time-bug)). Syncthing's copies are never synced to RomM.
 
 - **Use this copy** replaces the current file with that copy. The current file is backed up.
 - **Discard** removes that copy. It is backed up.
@@ -124,7 +124,7 @@ When Syncthing finds a file changed on two devices, it keeps the loser as `*.syn
 
 ![Confirming Keep current copy](webgui-images/webgui_syncthingconflict-resolve.png)
 
-Keep current copy asks for confirmation first and says how many files will be removed and how old the newest one is. Everything removed is written to `DATA_DIR/backups`, outside the sync folders, so Syncthing does not spread it.
+Keep current copy asks for confirmation first and says how many files will be removed, and whether any of them holds the last synced content. Everything removed is written to `DATA_DIR/backups`, outside the sync folders, so Syncthing does not spread it.
 
 ## 4. Push-only mode
 
@@ -140,7 +140,7 @@ In a modal, **Keep RomM copy** is greyed out because it would overwrite the sync
 
 ![Actions menu in push-only mode](webgui-images/webgui_pushonly-menu.png)
 
-The actions menu (top right) starts with a read-only **Server info** block (this app's version, the RomM version (checked every 30 minutes and each time the menu opens; a red ⚠ on the menu button means RomM did not answer) and a collapsible **Sync Configuration** list of the settings that shape the sync), then the server totals and the maintenance actions. In push-only mode "Pull changes from RomM" is disabled and a note explains why. Unlike two-way mode, push-only still decides what to upload by modified time, so see [Sync strategy](SYNC_STRATEGY.md#push-only) before relying on it.
+The actions menu (top right) starts with a read-only **Server info** block (this app's version, the RomM version (checked every 30 minutes and each time the menu opens; a red ⚠ on the menu button means RomM did not answer) and a collapsible **Sync Configuration** list of the settings that shape the sync), then the server totals and the maintenance actions. In push-only mode "Pull changes from RomM" is disabled and a note explains why. Unlike two-way mode, push-only still decides what to upload by modified time, so see [Sync strategy](SYNC_STRATEGY.md#push-only-and-force-push) before relying on it.
 
 ## 5. Also on the page
 
