@@ -144,3 +144,6 @@ It will pull saves to your Syncthing-managed library, but from there it's on you
 
 # Known Issues
 See [Known issues](CONFIGURATION_GUIDE.md#known-issues).
+
+# Support
+Was this useful to you? [Buy me a coffee](https://ko-fi.com/amn-96) if you'd like!
