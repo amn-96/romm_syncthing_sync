@@ -1,5 +1,11 @@
 # RomM-Syncthing-Sync
 
+[![Release](https://img.shields.io/github/v/release/amn-96/romm_syncthing_sync)](https://github.com/amn-96/romm_syncthing_sync/releases)
+[![License: MIT](https://img.shields.io/github/license/amn-96/romm_syncthing_sync)](https://github.com/amn-96/romm_syncthing_sync/blob/public/LICENSE)
+[![Docker image](https://img.shields.io/badge/ghcr.io-romm__syncthing__sync-blue?logo=docker&logoColor=white)](https://github.com/amn-96/romm_syncthing_sync/pkgs/container/romm_syncthing_sync)
+[![RomM 5.x](https://img.shields.io/badge/RomM-5.x-orange)](https://romm.app/)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/amn-96)
+
 ![icon](docs/romm_sync-icon.png)
 
 A utility for syncing emulator save files across your gaming devices and backing them up to [RomM](https://romm.app/).
@@ -144,3 +150,6 @@ It will pull saves to your Syncthing-managed library, but from there it's on you
 
 # Known Issues
 See [Known issues](CONFIGURATION_GUIDE.md#known-issues).
+
+# Support
+Was this useful to you? [Buy me a coffee](https://ko-fi.com/amn-96) if you'd like!
