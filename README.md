@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/github/license/amn-96/romm_syncthing_sync)](https://github.com/amn-96/romm_syncthing_sync/blob/public/LICENSE)
 [![Docker image](https://img.shields.io/badge/ghcr.io-romm__syncthing__sync-blue?logo=docker&logoColor=white)](https://github.com/amn-96/romm_syncthing_sync/pkgs/container/romm_syncthing_sync)
 [![RomM 5.x](https://img.shields.io/badge/RomM-5.x-orange)](https://romm.app/)
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/amn-96)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/amn96)
 
 ![icon](docs/romm_sync-icon.png)
 
