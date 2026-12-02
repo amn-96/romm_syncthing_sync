@@ -8,8 +8,9 @@ from fastapi import APIRouter, HTTPException
 from loguru import logger
 
 from ..conflict_resolution import LayoutUnavailable
+from ..store import KEY
 from ..sync_orchestrator import SYNC_LOCK
-from .schemas import AddLocalRequest, FileKey, Message, Ok, ResolveRequest, SyncthingKeepCurrentRequest, SyncthingResolveRequest, errors
+from .schemas import AddLocalRequest, FileKey, LibraryDuplicateRequest, Message, Ok, ResolveRequest, SyncthingKeepCurrentRequest, SyncthingResolveRequest, errors
 from .views import WebContext, plural
 
 PUSH_ONLY = "Push-only mode never writes to the sync folders"
@@ -105,6 +106,28 @@ def action_router(ctx: WebContext) -> APIRouter:
                     logger.error(f"Could not resolve {path}: {error}")
                     raise HTTPException(500, f"Could not resolve {Path(path).name}: {error}")
         return Message(message=f"Backed up and removed {plural(len(body.paths), 'sync-conflict file')}")
+
+    @router.post("/library-duplicates/resolve", responses=errors(404, 409, 500))
+    def resolve_library_duplicate(body: LibraryDuplicateRequest) -> Ok:
+        """Keep one copy of a file found in both the platform folder and a core folder; the others are backed up and removed."""
+        paths = next((d["paths"] for d in ctx.library_duplicates() if body.keep in d["paths"]), None)
+        if paths is None:
+            raise HTTPException(404, f"No duplicate copy at {body.keep}")
+        require_writable()
+        with SYNC_LOCK:
+            try:
+                conflicts.resolve_library_duplicate(Path(body.keep), [Path(p) for p in paths if p != body.keep])
+            except OSError as error:
+                logger.error(f"Could not resolve {body.keep}: {error}")
+                raise HTTPException(500, f"Could not resolve: {error}")
+        return Ok(ok=True)
+
+    @router.post("/orphans/dismiss")
+    def dismiss_orphans() -> Message:
+        """Clear the "no longer in RomM" list. Files orphaned later still show up."""
+        orphans = ctx.orphans()
+        store.kv_set("dismissed_orphans", (store.kv_get("dismissed_orphans") or []) + [[o[c] for c in KEY] for o in orphans])
+        return Message(message=f"Cleared {plural(len(orphans), 'file')}")
 
     @router.post("/actions/prune-backups")
     def prune_backups() -> Message:

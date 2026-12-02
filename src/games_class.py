@@ -256,6 +256,10 @@ class Game:
                 if verdict == "pull":
                     engine.pull(self.romm_id, sync_type, m.local, m.romm)
                     return
+                if verdict == "push":  # content changed since the last sync, whatever the mtime says
+                    logger.debug(f"Updating {sync_type} in RomM: {m.local.path.name} (content changed)")
+                    self._push(savedata, m.romm, api_ops, sync_type, engine)
+                    return
 
             if m.local.modified_at > m.romm.modified_at:
                 sync_this_file = True

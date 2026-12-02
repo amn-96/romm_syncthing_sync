@@ -40,15 +40,19 @@ nes:
   - fc
 
 snes:
+  - snesna
   - snes
   - sfc
 
 genesis:
+  - megadrivejp
   - genesis
   - md
   - megadrive
 
 segacd:
+  - megacd
+  - megacdjp
   - segacd
 
 atari2600:
@@ -79,6 +83,7 @@ tg16:
   - pcengine
 
 turbografx-cd:
+  - tg-cd
   - turbografx-cd
   - pcenginecd
   - tgcd
@@ -96,6 +101,7 @@ psx:
   - ps
 
 saturn:
+  - saturnjp
   - saturn
 
 dc:
@@ -103,6 +109,7 @@ dc:
   - dreamcast
 
 jaguar:
+  - atarijaguar
   - jaguar
 
 jaguar-cd:
@@ -120,6 +127,7 @@ wiiu:
   - wiiu
 
 3ds:
+  - n3ds
   - 3ds
 
 new-nintendo-3ds:
@@ -165,6 +173,7 @@ switch:
 
 # === ARCADE ===
 arcade:
+  - fbneo
   - arcade
   - mame
   - fba
@@ -174,6 +183,7 @@ neogeoarcade:
 
 # === COMPUTER SYSTEMS ===
 dos:
+  - pc
   - dos
   - ms-dos
 
@@ -232,6 +242,368 @@ game-and-watch:
 gp2x-wiz:
   - gp2x-wiz
   - wiz
+
+# === ES-DE FOLDER NAMES ===
+# ES-DE's default ROM folders (github.com/retrogamecorps/ES-DE-Directories) mapped to RomM slugs.
+# Not mapped, no RomM platform: androidapps, atomiswave, chailove, consolearcade, cps, daphne, epic, laserdisc, lowresnx,
+# lutro, mess, naomi, naomi2, naomigd, pcarcade, ports, quake, sgb, triforce, vircon32
+3do:
+  - 3do
+
+colecoadam:
+  - colecoadam
+  - adam
+
+amiga:
+  - amiga
+  - amiga1200
+  - amiga600
+
+amiga-cd32:
+  - amiga-cd32
+  - amigacd32
+
+acpc:
+  - acpc
+  - amstradcpc
+
+android:
+  - android
+  - androidgames
+
+appleii:
+  - appleii
+  - apple2
+
+apple-iigs:
+  - apple-iigs
+  - apple2gs
+
+arcadia-2001:
+  - arcadia-2001
+  - arcadia
+
+acorn-archimedes:
+  - acorn-archimedes
+  - archimedes
+
+arduboy:
+  - arduboy
+
+astrocade:
+  - astrocade
+  - astrocde
+
+atari800:
+  - atari800
+
+atari-jaguar-cd:
+  - atari-jaguar-cd
+  - atarijaguarcd
+
+lynx:
+  - lynx
+  - atarilynx
+
+atari-st:
+  - atari-st
+  - atarist
+
+atari-xegs:
+  - atari-xegs
+  - atarixe
+
+bbcmicro:
+  - bbcmicro
+
+c64:
+  - c64
+
+philips-cd-i:
+  - philips-cd-i
+  - cdimono1
+
+fairchild-channel-f:
+  - fairchild-channel-f
+  - channelf
+
+trs-80-color-computer:
+  - trs-80-color-computer
+  - coco
+
+colecovision:
+  - colecovision
+
+cps1:
+  - cps1
+
+cps2:
+  - cps2
+
+cps3:
+  - cps3
+
+creativision:
+  - creativision
+  - crvision
+
+doom:
+  - doom
+
+dragon-32-slash-64:
+  - dragon-32-slash-64
+  - dragon32
+  - tanodragon
+
+rpg-maker:
+  - rpg-maker
+  - easyrpg
+
+acorn-electron:
+  - acorn-electron
+  - electron
+
+famicom:
+  - famicom
+
+browser:
+  - browser
+  - flash
+
+fm-7:
+  - fm-7
+  - fm7
+
+fm-towns:
+  - fm-towns
+  - fmtowns
+
+gamate:
+  - gamate
+
+g-and-w:
+  - g-and-w
+  - gameandwatch
+
+game-dot-com:
+  - game-dot-com
+  - gamecom
+
+hartung:
+  - hartung
+  - gmaster
+
+amstrad-gx4000:
+  - amstrad-gx4000
+  - gx4000
+
+j2me:
+  - j2me
+
+handheld-electronic-lcd:
+  - handheld-electronic-lcd
+  - lcdgames
+
+mac:
+  - mac
+  - macintosh
+
+sms:
+  - sms
+  - mark3
+  - mastersystem
+
+mega-duck-slash-cougar-boy:
+  - mega-duck-slash-cougar-boy
+  - megaduck
+
+model2:
+  - model2
+
+model3:
+  - model3
+
+thomson-mo5:
+  - thomson-mo5
+  - moto
+
+msx:
+  - msx
+  - msx1
+
+msx-turbo:
+  - msx-turbo
+  - msxturbor
+
+multivision:
+  - multivision
+
+64dd:
+  - 64dd
+  - n64dd
+
+neo-geo-cd:
+  - neo-geo-cd
+  - neogeocd
+  - neogeocdjp
+
+ngage:
+  - ngage
+
+odyssey-2:
+  - odyssey-2
+  - odyssey2
+  - videopac
+
+openbor:
+  - openbor
+
+oric:
+  - oric
+
+palm-os:
+  - palm-os
+  - palm
+
+pc-8800-series:
+  - pc-8800-series
+  - pc88
+
+pc-9800-series:
+  - pc-9800-series
+  - pc98
+
+pc-fx:
+  - pc-fx
+  - pcfx
+
+c-plus-4:
+  - c-plus-4
+  - plus4
+
+pokemon-mini:
+  - pokemon-mini
+  - pokemini
+
+casio-pv-1000:
+  - casio-pv-1000
+  - pv1000
+
+sam-coupe:
+  - sam-coupe
+  - samcoupe
+
+satellaview:
+  - satellaview
+
+epoch-super-cassette-vision:
+  - epoch-super-cassette-vision
+  - scv
+
+sega32:
+  - sega32
+  - sega32x
+  - sega32xjp
+  - sega32xna
+
+sg1000:
+  - sg1000
+  - sg-1000
+
+spectravideo:
+  - spectravideo
+
+steam:
+  - steam
+
+stv:
+  - stv
+
+sufami-turbo:
+  - sufami-turbo
+  - sufami
+
+supergrafx:
+  - supergrafx
+
+supervision:
+  - supervision
+
+super-acan:
+  - super-acan
+  - supracan
+
+symbian:
+  - symbian
+
+ti-99:
+  - ti-99
+  - ti99
+
+tic-80:
+  - tic-80
+  - tic80
+
+thomson-to:
+  - thomson-to
+  - to8
+
+type-x:
+  - type-x
+
+uzebox:
+  - uzebox
+
+vectrex:
+  - vectrex
+
+pinball:
+  - pinball
+  - vpinball
+
+vsmile:
+  - vsmile
+
+wasm-4:
+  - wasm-4
+  - wasm4
+
+win:
+  - win
+  - windows
+
+win3x:
+  - win3x
+  - windows3x
+
+win9x:
+  - win9x
+  - windows9x
+
+wonderswan:
+  - wonderswan
+
+wonderswan-color:
+  - wonderswan-color
+  - wonderswancolor
+
+x1:
+  - x1
+
+sharp-x68000:
+  - sharp-x68000
+  - x68000
+
+z-machine:
+  - z-machine
+  - zmachine
+
+zx81:
+  - zx81
+
+zxs:
+  - zxs
+  - zxspectrum
 
 # === CORE FOLDERS (optional) ===
 # Core subfolders not in romm_sync's built-in list are skipped with a log warning. Map them here,

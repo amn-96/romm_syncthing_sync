@@ -1,5 +1,6 @@
 """Shared state of the web app, and the read views it builds from the DB the sync loop fills."""
 import time
+from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 
@@ -7,7 +8,7 @@ from ..conflict_resolution import ConflictResolution
 from ..library_classes import LibraryScanner
 from ..store import KEY
 from ..sync_orchestrator import SyncOrchestrator
-from ..two_way_sync import iso
+from ..two_way_sync import file_md5, iso
 
 SYNC_VERSION = (Path(__file__).parent.parent.parent / "VERSION").read_text().strip()
 FILESYSTEM_TTL_SECONDS = 5
@@ -69,7 +70,10 @@ class WebContext:
                 "local": row["local_path"] and {"modified_at": row["local_mtime"], "device": row["local_device"] or "Syncthing",
                                                 "size_bytes": row["local_size"], "hash": row["local_hash"]},
                 "romm": row["romm_file_id"] and {"id": row["romm_file_id"], "modified_at": row["romm_updated_at"], "device": "RomM",
-                                                 "size_bytes": row["romm_size"], "hash": row["romm_hash"]}})
+                                                 "size_bytes": row["romm_size"], "hash": row["romm_hash"]},
+                # what each side held at the last sync, so the UI can mark which side changed since (mtimes can't be trusted)
+                "baseline": row["status"] == "conflict" and (b := self.store.baseline(*(row[c] for c in KEY))) and
+                            {"local_hash": b["local_hash"], "romm_hash": b["romm_hash"]}})
         return list(games.values())
 
     def last_sync(self, games: list[dict]) -> dict | None:
@@ -86,12 +90,45 @@ class WebContext:
                 "errors": run["errors"], "pushed": files("push"), "pulled": files("pull")}
 
     def syncthing_conflicts(self) -> list[dict]:
+        """Each conflict copy with what can be trusted about it: when Syncthing made it (from its name), size and md5, and whether
+        it or the current file holds the content last synced with RomM. File mtimes are left out of the ordering, because a device
+        can report a stale one for a file it just overwrote."""
         device_names = self.engine.resolver.device_names if self.engine.resolver else {}
+        rows = {row["local_path"]: row for row in self.store.library() if row["local_path"]}
+
+        def synced_hash(original: Path) -> str | None:
+            row = rows.get(str(original))
+            baseline = row and self.store.baseline(*(row[c] for c in KEY))
+            return baseline["local_hash"] if baseline else None
+
+        def side(path: Path, synced: str | None) -> dict:
+            md5 = file_md5(path)
+            return {"path": str(path), "modified_at": iso(path.stat().st_mtime), "size_bytes": path.stat().st_size, "hash": md5,
+                    "last_synced": md5 == synced}
+
+        conflicts = []
+        for conflict, original, device in LibraryScanner.find_syncthing_conflicts(self.cfg.sync_dirs):
+            if not listed(original.name):
+                continue
+            synced = synced_hash(original)
+            stamp = LibraryScanner.SYNC_CONFLICT_PATTERN.match(conflict.name)["stamp"]
+            conflicts.append({**side(conflict, synced), "file_name": original.name, "rom_id": (rows.get(str(original)) or {}).get("rom_id"),
+                              "device": device_names.get(device, device), "conflict_at": datetime.strptime(stamp, "%Y%m%d-%H%M%S").isoformat(),
+                              "original": side(original, synced)})
+        return conflicts
+
+    def library_duplicates(self) -> list[dict]:
+        """Files in both a platform folder and one of its core folders, with each copy and the game they belong to."""
         rom_ids = {row["local_path"]: row["rom_id"] for row in self.store.library() if row["local_path"]}
-        return [{"path": str(conflict), "file_name": original.name, "rom_id": rom_ids.get(str(original)), "device": device_names.get(device, device),
-                 "modified_at": iso(conflict.stat().st_mtime), "size_bytes": conflict.stat().st_size,
-                 "original": {"path": str(original), "modified_at": iso(original.stat().st_mtime), "size_bytes": original.stat().st_size}}
-                for conflict, original, device in LibraryScanner.find_syncthing_conflicts(self.cfg.sync_dirs) if listed(original.name)]
+        duplicates = [d for d in LibraryScanner.find_flat_core_duplicates(self.cfg.sync_dirs) if listed(d["file_name"])]
+        return [d | {"rom_id": next((rom_ids[p] for p in d["paths"] if p in rom_ids), None),
+                     "copies": [{"path": p, "folder": Path(p).parent.name, "modified_at": iso(Path(p).stat().st_mtime),
+                                 "size_bytes": Path(p).stat().st_size} for p in d["paths"]]} for d in duplicates]
+
+    def orphans(self) -> list[dict]:
+        """Files whose game left RomM, minus those the user cleared."""
+        dismissed = {tuple(key) for key in self.store.kv_get("dismissed_orphans") or []}
+        return [o for o in self.store.kv_get("orphans") or [] if listed(o["file_name"]) and tuple(o[c] for c in KEY) not in dismissed]
 
     def syncthing_originals(self) -> dict[str, Path]:
         """Conflict copy path -> the file it conflicts with."""
@@ -103,7 +140,7 @@ class WebContext:
         if not cache or time.monotonic() - cache["at"] > FILESYSTEM_TTL_SECONDS:
             backups = self.conflicts.backups()
             cache.update(at=time.monotonic(), syncthing_conflicts=self.syncthing_conflicts(),
-                         duplicates=[d for d in LibraryScanner.find_flat_core_duplicates(self.cfg.sync_dirs) if listed(d["file_name"])],
+                         duplicates=self.library_duplicates(),
                          backups={"count": len(backups), "size_bytes": sum(path.stat().st_size for path in backups),
                                   "retention_days": self.cfg.LOG_DB_RETENTION_DAYS})
         return cache
