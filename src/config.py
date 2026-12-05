@@ -293,7 +293,7 @@ class LoggingConfig:
             return (
                 f"{timestamp_colored} | "
                 f"{level_formatted} | "
-                "{message}\n"
+                "{message}\n{exception}"
             )
 
         # Add custom handler with our format and filter
@@ -302,7 +302,8 @@ class LoggingConfig:
             format=format_record,
             level=log_level if log_level != "TRACE" else 5,
             filter=cls._get_filter_func(log_level),
-            colorize=True
+            colorize=True,
+            diagnose=False,  # diagnose prints local variables, which would put credentials in the log
         )
         logger.add(
             cls.LOG_BUFFER.append,
@@ -310,6 +311,7 @@ class LoggingConfig:
             level=log_level if log_level != "TRACE" else 5,
             filter=cls._get_filter_func(log_level),
             colorize=True,  # the web UI turns the ANSI codes into the same colors
+            diagnose=False,
         )
 
         # Intercept stdlib logging (for watchdog, requests, urllib3)

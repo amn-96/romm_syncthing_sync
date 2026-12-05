@@ -53,32 +53,30 @@ On a phone the bar sits at the bottom of the screen, within thumb reach. It drop
     <th>A game's card</th>
   </tr>
   <tr>
-    <td width="50%"><img src="webgui-images/webgui_mobile-lastsynced.png" alt="Mobile, the Last Synced row above the Syncthing dashboard" /></td>
+    <td width="50%"><img src="webgui-images/webgui_mobile-lastsynced.png" alt="Mobile, the Last Synced row above the sync overview" /></td>
     <td width="50%"><img src="webgui-images/webgui_mobile-gamecard.png" alt="Mobile, a game's card with each file's sync status and history" /></td>
   </tr>
 </table>
 
-Click a card to open that game's issues. Click a file in the dashboards below to see its history.
+Click a card to open that game's issues. Click a file in the overview below to see its history.
 
-## 2. The two dashboards
+## 2. Sync overview
 
-Under "Needs you" the page is split into two columns, one for each side of the sync. Both are organized the same way: platform, then core folder (if you sort by core), then game. A platform with an open issue is highlighted and opens by default.
+Under "Needs you" every game is listed once, grouped by platform, with both sides of the sync in one row: how many of its files the sync folders hold, how many RomM holds, how long ago it last synced, and its status (**In Sync**, **Conflict**, or **One Side** when a file exists on only one side). A platform with an open issue is marked in red.
 
-![Panel headers with the expand/collapse arrow](webgui-images/webgui_dashboards-header.png)
+Click a platform to open its games, and a game to open its files. Each file shows the Syncthing copy beside the RomM copy, with the device that last changed it (read from Syncthing when `SYNCTHING_URL` and `SYNCTHING_API_KEY` are set, otherwise `Syncthing`), how long ago, and the folder it sits in. A file with an open issue is shaded red; click it to resolve it. Click a game's name to see its history.
 
-The small arrow next to each panel's title opens or closes every platform group in that panel at once. It shows the current state: a down arrow means everything is open (click to collapse all), a right arrow means at least one group is closed (click to expand all). Your open and closed choices are kept when the page refreshes.
+The arrow at the top left, beside the **Game** heading, opens or closes everything at once. A down arrow means everything is open; a right arrow means something is closed. Your open and closed choices are kept when the page refreshes.
 
-### Syncthing (the sync folders)
+![Sync overview](webgui-images/webgui_sync-overview.png)
 
-![Syncthing dashboard](webgui-images/webgui_localdashboard.png)
+### Search and filters
 
-Every save and state romm_sync found in the sync folders, with the device that last changed it (read from Syncthing when `SYNCTHING_URL` and `SYNCTHING_API_KEY` are set, otherwise `Syncthing`) and how long ago. The badge next to the title says whether the folders are `read/write` or `read-only` (push-only). Files with an open issue are shaded red.
+The search box finds games by name, files by file name, and platforms by any name they go by: RomM's name and slug, the folder name in the sync folders, and every folder name `platform_mapping.yaml` lists for the platform. So `gba`, `mame` or `ps1` find their platforms with whatever mapping you use. Several words narrow the list (`ps1 final`). Press `/` to jump to the box and Escape to clear it. Matching platforms open, and a game opens when a file name matched.
 
-### RomM
+**All / Conflicts / One Side** filter by status, and the platform chips under the box limit the list to the platforms you pick.
 
-![RomM dashboard](webgui-images/webgui_rommdashboard.png)
-
-What RomM holds for the same games, grouped by game with cover art, and the RomM user the app is connected as in the top right. Here too, files with an open issue are shaded.
+![Searching for mame finds the Arcade platform through its folder mapping](webgui-images/webgui_sync-overview-search.png)
 
 ## 3. Resolving things
 
@@ -132,7 +130,7 @@ When the sync folders are mounted read-only (or `PUSH_ONLY=true`), the app never
 
 ![Push-only overview](webgui-images/webgui_pushonly-overview.png)
 
-The page says so in three places: a **Push-only** chip in the top right, the line "Push-only: nothing is written to the sync folders" in the hero card, and a `read-only` badge on the Syncthing panel. The Needs-you cards and dashboards work as usual, but anything that would write to a sync folder is disabled.
+The page says so in two places: a **Push-only** chip in the top right and the line "Push-only: nothing is written to the sync folders" in the hero card. The Needs-you cards and the overview work as usual, but anything that would write to a sync folder is disabled.
 
 ![Differences in push-only mode](webgui-images/webgui_pushonly-differences.png)
 
@@ -140,11 +138,11 @@ In a modal, **Keep RomM copy** is greyed out because it would overwrite the sync
 
 ![Actions menu in push-only mode](webgui-images/webgui_pushonly-menu.png)
 
-The actions menu (top right) starts with a read-only **Server info** block (this app's version, the RomM version (checked every 30 minutes and each time the menu opens; a red ⚠ on the menu button means RomM did not answer) and a collapsible **Sync Configuration** list of the settings that shape the sync), then the server totals and the maintenance actions. In push-only mode "Pull changes from RomM" is disabled and a note explains why. Unlike two-way mode, push-only still decides what to upload by modified time, so see [Sync strategy](SYNC_STRATEGY.md#push-only-and-force-push) before relying on it.
+The actions menu (top right) starts with a read-only **Server info** block: the RomM user the app is connected as (avatar, name and role) beside its heading, this app's version, the RomM version (checked every 30 minutes and each time the menu opens; a red ⚠ on the menu button means RomM did not answer) and a collapsible **Sync Configuration** list of the settings that shape the sync. Then come the server totals and the maintenance actions. In push-only mode "Pull changes from RomM" is disabled and a note explains why. Unlike two-way mode, push-only still decides what to upload by modified time, so see [Sync strategy](SYNC_STRATEGY.md#push-only-and-force-push) before relying on it.
 
 ## 5. Also on the page
 
-- **Unmatched games.** Below the dashboards and above the application log, a collapsed list of local games that match no RomM game, with a hint to check the platform mapping and the ROM's file name. It is informational: nothing is held or changed.
+- **Unmatched games.** Below the overview and above the application log, a collapsed list of local games that match no RomM game, with a hint to check the platform mapping and the ROM's file name. It is informational: nothing is held or changed.
 - **Application log.** The most recent log lines, collapsed by default, in the same colors as the terminal.
 - **Game history.** Click any file row to see every push, pull, match and resolution for that game, including failed transfers.
 - **Notes under "Needs you".** Games whose history is orphaned (the ROM was removed or re-added in RomM) and files that exist both in a platform folder and a core folder (only the newest copy is synced).

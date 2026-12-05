@@ -34,6 +34,13 @@ class LibraryDuplicateRequest(BaseModel):
     keep: str = Field(description="Full path of the copy to keep, from /api/state duplicates[].paths; the other copies are backed up and removed")
 
 
+class LayoutFixRequest(BaseModel):
+    kind: Kind
+    platform: str = Field(description="Platform folder name under the saves or states root")
+    layout: Literal["content", "core"] = Field(description="content: every file loose in the platform folder; core: loose files into core folders")
+    core_folder: str = Field("", description="Existing core folder for loose saves, or for states whose core can't be read from the file")
+
+
 class SyncthingKeepCurrentRequest(BaseModel):
     paths: list[str] = Field(description="Full paths of the .sync-conflict copies to back up and remove")
 # endregion

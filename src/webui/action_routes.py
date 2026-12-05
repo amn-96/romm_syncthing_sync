@@ -10,7 +10,10 @@ from loguru import logger
 from ..conflict_resolution import LayoutUnavailable
 from ..store import KEY
 from ..sync_orchestrator import SYNC_LOCK
-from .schemas import AddLocalRequest, FileKey, LibraryDuplicateRequest, Message, Ok, ResolveRequest, SyncthingKeepCurrentRequest, SyncthingResolveRequest, errors
+from ..layout_migration import plan_migration
+from ..syncthing_setup import subdirs
+from .schemas import (AddLocalRequest, FileKey, LayoutFixRequest, LibraryDuplicateRequest, Message, Ok, ResolveRequest, SyncthingKeepCurrentRequest,
+                      SyncthingResolveRequest, errors)
 from .views import WebContext, plural
 
 PUSH_ONLY = "Push-only mode never writes to the sync folders"
@@ -60,6 +63,7 @@ def action_router(ctx: WebContext) -> APIRouter:
             try:
                 conflicts.add_to_local(row, body.layout)
             except LayoutUnavailable as error:
+                logger.warning(f"Not added {body.file_name}: {error}")
                 raise HTTPException(409, f"Not added: {error}")
             except (OSError, RuntimeError, requests.RequestException) as error:
                 logger.error(f"Could not add {body.file_name} to the sync folder: {error}")
@@ -122,11 +126,44 @@ def action_router(ctx: WebContext) -> APIRouter:
                 raise HTTPException(500, f"Could not resolve: {error}")
         return Ok(ok=True)
 
+    def platform_dir(body: LayoutFixRequest) -> Path:
+        root = ctx.cfg.sync_dir_for(body.kind)
+        if body.platform not in subdirs(root):
+            raise HTTPException(404, f"No platform folder {body.platform} under the {body.kind}s folder")
+        return root / body.platform
+
+    @router.post("/library-structure/preview", responses=errors(400, 404))
+    def preview_layout_fix(body: LayoutFixRequest) -> dict:
+        """What a library structure fix would move, and what it would leave, with why. Changes nothing."""
+        folder = platform_dir(body)
+        try:
+            moves = plan_migration(body.kind, folder, body.layout, body.core_folder)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+        return {"moves": [{"source": str(m.source.relative_to(folder)), "target": str(m.target.relative_to(folder)) if m.target else None,
+                           "why": m.why} for m in moves]}
+
+    @router.post("/library-structure/fix", responses=errors(400, 404, 409, 500))
+    def fix_layout(body: LayoutFixRequest) -> dict:
+        """Move a platform's files to the chosen layout, keeping their sync history; saves moved into a core folder are re-filed in RomM."""
+        folder = platform_dir(body)
+        require_writable()
+        with SYNC_LOCK:
+            try:
+                moved, stayed = conflicts.migrate_layout(body.kind, folder.name, body.layout, body.core_folder)
+            except ValueError as error:
+                raise HTTPException(400, str(error))
+            except OSError as error:
+                logger.error(f"Library structure fix for {body.platform} stopped: {error}")
+                raise HTTPException(500, f"Stopped: {error}")
+        return {"message": f"Moved {plural(len(moved), 'file')}" + (f", left {len(stayed)}" if stayed else ""), "moved": moved, "stayed": stayed}
+
     @router.post("/orphans/dismiss")
     def dismiss_orphans() -> Message:
         """Clear the "no longer in RomM" list. Files orphaned later still show up."""
         orphans = ctx.orphans()
         store.kv_set("dismissed_orphans", (store.kv_get("dismissed_orphans") or []) + [[o[c] for c in KEY] for o in orphans])
+        logger.info(f"Cleared {plural(len(orphans), 'file')} from the no-longer-in-RomM list")
         return Message(message=f"Cleared {plural(len(orphans), 'file')}")
 
     @router.post("/actions/prune-backups")

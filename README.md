@@ -45,13 +45,13 @@ Gaming Devices (RetroArch, etc.)
 ## Supported Folder Structures
 I wrote this mainly for my uses, so it's probably not taking every possible folder structure into account. It supports two specific settings in RetroArch's `Saving` menu.
 
-**"Sort Saves/States by Content Directory"**: Use this when you're not worried about core assignment. This is fine if you are in full control of your RetroArch config.
+**Recommended: saves by content directory, states by content directory and core.** In RetroArch, turn on "Sort Save Files into Folders by Content Directory", and both "Sort Save States into Folders by Content Directory" and "by Core Name". Saves (`.srm`) work in any core of a platform, so one flat folder per platform serves every device, including firmware that keeps saves per core (MinUI, NextUI, muOS Pickles). States only load in the core that wrote them, so they need the core folder.
 
-If you are sharing with Minarch (MinUI, NextUI) or muOS (Pickles) or use different cores for a given platform like mGBA and gPSP for Game Boy Advance, you may want to enable **Sort Saves/States by Core**. Enabling it is recommended in general: it keeps files organized and makes syncing with RomM's web player more seamless.
+Keep saves and states in separate parent folders (`SAVE_SYNC_FOLDER` and `STATE_SYNC_FOLDER`).
 
-You can mix both, and a single library can have some files flat and some in core folders. Files in a core subfolder within a platform directory ("content directory") are sent to RomM with that core listed as their emulator.
+Other layouts still sync with RomM: saves sorted by core, flat states, or a mix, and a single library can have some files flat and some in core folders. Files in a core subfolder within a platform directory ("content directory") are sent to RomM with that core listed as their emulator.
 
-Saves and states can live in one parent folder (`ALL_SYNC_FOLDER`) or in separate parents (`SAVE_SYNC_FOLDER` and `STATE_SYNC_FOLDER`), always sorted by platform folder first, with an optional core folder inside:
+Saves and states can also share one parent folder (`ALL_SYNC_FOLDER`). Either way, files are sorted by platform folder first, with an optional core folder inside:
 ```
 {SYNC_FOLDER}/
 ├── Nintendo 64/
@@ -114,9 +114,9 @@ Open `http://<host>:8080`. It shows the last sync, files that changed on both si
   </tr>
 </table>
 
-Below "Needs you", a "Last Synced" row shows the games whose files moved most recently. Under it, the Syncthing and RomM dashboards list the same games from each side, by platform, with the device that last changed each file. Files with an open issue are highlighted.
+Below "Needs you", a "Last Synced" row shows the games whose files moved most recently. Under it, the sync overview lists every game once, by platform, with both sides in one row and the device that last changed each file. A search box finds games, files and platforms (by any name in your platform mapping, so `gba` or `mame` work). Files with an open issue are highlighted.
 
-![Syncthing and RomM dashboards side by side](docs/webgui-images/webgui_bothdashboard-overview.png)
+![Sync overview: every game grouped by platform, both sides in one row](docs/webgui-images/webgui_sync-overview.png)
 
 ### Conflict Resolution Features
 Files that differ between the two sides, downloads RomM can't deliver, and Syncthing's own `.sync-conflict` copies can all be settled from the same page.

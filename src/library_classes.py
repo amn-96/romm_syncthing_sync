@@ -101,7 +101,8 @@ class RetroGameServer:
     
     @classmethod
     def build_romm_library(cls,
-                           romm_user: RommUser, on_page=None, local_platforms: Iterable[str] | None = None):
+                           romm_user: RommUser, on_page=None, local_platforms: Iterable[str] | None = None,
+                           unmatched_level: str = "DEBUG"):
         """Factory method to instantiate a RetroGameServerClass with romm library info.
         `local_platforms` (platform folder names) limits the read to the RomM platforms those folders map to."""
         # define the keys of the json response we want early
@@ -122,11 +123,11 @@ class RetroGameServer:
             return {k: v for k, v in item.items() if k in library_columns}
 
         server = cls(library=[], platform_map=cls._load_platform_mapping())
-        platform_ids = server._platform_ids(romm_user, local_platforms) if local_platforms else None
+        platform_ids = server._platform_ids(romm_user, local_platforms, unmatched_level) if local_platforms else None
         server.library = romm_user.get_full_library(on_page, platform_ids=platform_ids, trim=trim)['items']
         return server
 
-    def _platform_ids(self, romm_user: RommUser, local_platforms: Iterable[str]) -> list[int] | None:
+    def _platform_ids(self, romm_user: RommUser, local_platforms: Iterable[str], unmatched_level: str) -> list[int] | None:
         """RomM platform ids for the local platform folders, or None to read the whole library (platform list unavailable,
         or no folder maps to a RomM platform)."""
         try:
@@ -140,7 +141,7 @@ class RetroGameServer:
             if slug in slug_to_id:
                 ids.add(slug_to_id[slug])
             else:
-                logger.warning(f"Platform folder '{folder}' does not match any RomM platform.")
+                logger.log(unmatched_level, f"Platform folder '{folder}' does not match any RomM platform.")
         return sorted(ids) or None
 
     def count(self):
@@ -202,10 +203,8 @@ class LocalLibrary:
             
             except FileNotFoundError as fe:
                 logger.debug(f"Not found in {sync_dir}: {fe}")
-            except KeyError as ke:
-                logger.debug(f"{ke} (this should never happen).")
             except Exception as e:
-                logger.debug(f"Unexpected error: {e}")
+                logger.exception(f"Could not rescan {game.name} in {sync_dir}: {e}")
 
     def build_local_library(self):
         """Scan local (syncthing or otherwise) folder and build local game catalog. Public class method.
@@ -311,7 +310,7 @@ class LocalLibrary:
             return new_game
 
         except Exception as e:
-            logger.error(f"[WATCHDOGSYNC] Error adding new game from file change event: {e}")
+            logger.exception(f"[WATCHDOGSYNC] Error adding new game from file change event: {e}")
             return None
 
     def update_from_watchdog_events(self,
@@ -540,7 +539,8 @@ class LibraryScanner:
     # RomM - LocalLibrary interface
     @staticmethod
     def match_to_romm(games: List[Game],
-                      romm_library: RetroGameServer) -> None:
+                      romm_library: RetroGameServer,
+                      unmatched_level: str = "DEBUG") -> None:
         """Match local games to RetroGameServer library entries. Allows passing an arbitrary list of games for incremental state updates.
         Uses platform information to narrow search space for efficiency.
         Currently performs exact name matching within platform. Future enhancement: fuzzy matching.
@@ -577,7 +577,7 @@ class LibraryScanner:
                     game.set_romm_data(matching_game_entry[0])
                 else:
                     # Game not found in ROMM library
-                    logger.warning(f"Could not match {game.name} with platform '{game.platform}' to ROMM server.")
+                    logger.log(unmatched_level, f"Could not match {game.name} with platform '{game.platform}' to ROMM server.")
                     game.is_matched = False
 
             else:

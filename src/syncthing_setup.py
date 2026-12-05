@@ -8,7 +8,16 @@ Each device profile says which slice of those roots it can take as an "export" s
 - content:       one share per platform folder, `<root>/<platform>`
 - content_core:  one share per platform+core folder, `<root>/<platform>/<core>` (MinUI/NextUI keep one flat folder per emulator)
 
-Only the central instance is touched. Accepting the share on the device, and pointing it at the right folder there, stays the user's job.
+Recommended layout: saves per platform (flat), states per platform and core. A platform folder that holds nothing yet
+follows the layout picked in the wizard; anything else follows what is already on the server.
+Firmware that files saves in its own folders (MinUI/NextUI, muOS Pickles) gets the cores picked per platform on that device:
+flat saves (any save directly in `<root>/<platform>`) are shared once per picked core. Saves sorted by core are strict: each
+server core folder goes to the same core, and a picked core without one gets only the folder the wizard names as its source.
+States are always strict: one core folder per picked core, created if missing (named as RetroArch names it); a platform with
+only loose states reaches no per-core firmware. A kind set to None is not synced on that firmware. When saves and states share
+one folder, only whole-root (tree) profiles apply.
+
+Shares are made on the central instance; a device whose own Syncthing URL and API key are given also gets them accepted.
 Syncthing sees the sync folders under its own bind mounts, so its roots are asked for separately from this app's mount points."""
 import os
 import re
@@ -17,24 +26,64 @@ from pathlib import Path, PurePosixPath
 
 import requests
 
-from .cores import MINUI_TAGS, normalize_core
+from .config import IGNORED_EXTENSIONS
+from .cores import MINUI_PAKS, MINUI_TAGS, RETROARCH_FOLDERS, normalize_core
+from .library_classes import LibraryScanner
 from .syncthing import vote_root
 
 KINDS = ("save", "state")
 PROFILES = {
     "retroarch_tree": {"short": "RetroArch 1:1", "label": "1:1 mapping between Syncthing and this device",
                        "save": "tree", "state": "tree", "base": {"save": None, "state": None}},
-    "muos": {"short": "muOS (RetroArch)", "label": "Saves per platform, states whole folder",
-             "save": "content", "state": "tree",
-             "base": {"save": "/mnt/sdcard/MUOS/save/file", "state": "/mnt/sdcard/MUOS/save/state"}},
+    # /run/muos/storage is whichever SD card muOS keeps its data on. Pickles states only load in Pickles, so none are synced.
+    "muos": {"short": "muOS Pickles", "label": "Saves per platform into Pickles core folders, no states",
+             "save": "content", "state": None,
+             "base": {"save": "/run/muos/storage", "state": None},
+             "ignore": ["*.sum", "*.bk[0-9]*", "*.tmp", "*.state*", "*.png", "*.sync-conflict-*", "*~[0-9]*", ".DS_Store"]},
+    "muos_retroarch": {"short": "muOS RetroArch 1:1", "label": "1:1 mapping into muOS RetroArch's save and state folders",
+                       "save": "tree", "state": "tree",
+                       "base": {"save": "/run/muos/storage/save/file", "state": "/run/muos/storage/save/state"}},
     "minui": {"short": "MinUI / NextUI", "label": "Exports to match Minarch (saves and states per core)",
-              "save": "content_split_core", "state": "content_core",
+              "save": "content", "state": "content_core",
               "base": {"save": "/mnt/SDCARD/Saves", "state": "/mnt/SDCARD/.userdata/shared"}},
 }
-# content_split_core: the server keeps one folder per platform, the device one per core. Every core folder needs its own share of the
-# same server path ("double export"); devices share slots, so the server holds as many folders per path as one device has cores there.
-SCOPES = ("tree", "content", "content_core", "content_split_core")
-KIND_WORD = {"save": "save", "state": "state"}
+RECOMMENDED_LAYOUT = {"save": "platform", "state": "core"}
+# Cores muOS ships per platform (the non-"extra" ones in its core.json, default first), as Pickles names the save folder.
+# Keys are platform map names.
+PICKLES_CORES = {
+    "gb": ("gambatte", "gearboy", "mgba", "sameboy"),
+    "gbc": ("gambatte", "gearboy", "mgba", "sameboy"),
+    "gba": ("mgba", "gpsp"),
+    "nes": ("fceumm", "fceunext", "nestopia", "quicknes"),
+    "fds": ("fceumm", "nestopia"),
+    "snes": ("snes9x", "chimerasnes", "pocketsnes", "snes9x2002", "snes9x2005_plus"),
+    "genesis": ("genesis_plus_gx", "genesis_plus_gx_expanded", "genesis_plus_gx_wide", "picodrive"),
+    "segacd": ("genesis_plus_gx", "genesis_plus_gx_wide", "picodrive"),
+    "sega32": ("picodrive",),
+    "gamegear": ("picodrive", "gearsystem", "genesis_plus_gx", "smsplus"),
+    "sms": ("smsplus", "gearsystem", "genesis_plus_gx", "picodrive"),
+    "tg16": ("mednafen_pce_fast", "mednafen_pce"),
+    "turbografx-cd": ("mednafen_pce_fast", "mednafen_pce"),
+    "supergrafx": ("mednafen_supergrafx", "mednafen_pce", "geargrafx"),
+    "psx": ("pcsx_rearmed", "duckstation", "swanstation"),
+    "n64": ("mupen64plus_next",),
+    "sg1000": ("genesis_plus_gx", "bluemsx", "gearsystem"),
+    "pokemon-mini": ("pokemini",),
+    "virtualboy": ("mednafen_vb", "vb"),
+    "neo-geo-pocket": ("mednafen_ngp", "race"),
+    "neo-geo-pocket-color": ("mednafen_ngp", "race"),
+    "neogeoaes": ("fbneo", "fbalpha2012_neogeo"),
+    "wonderswan": ("mednafen_wswan",),
+    "wonderswan-color": ("mednafen_wswan",),
+    "lynx": ("handy", "mednafen_lynx"),
+    "atari2600": ("stella2014", "stella"),
+    "atari7800": ("prosystem",),
+    "colecovision": ("gearcoleco", "bluemsx"),
+    "msx": ("bluemsx", "fmsx"),
+    "pico": ("picante8", "fake08"),
+}
+
+MINUI_SECOND_PAK = {"GBA": "MGBA"}  # both always ship, so a flat platform feeds both
 
 
 # ES-DE's default ROM folders (github.com/retrogamecorps/ES-DE-Directories), offered when RomM has no platforms to start from.
@@ -78,24 +127,153 @@ def versioned(folder: dict, fallback: dict = VERSIONING) -> dict:
     return folder["versioning"] if folder.get("versioning", {}).get("type") not in (None, "", "none") else fallback
 
 
+def platform_names(platform: str, platform_map: dict) -> list[str]:
+    """The platform map entry (slug and aliases) a folder belongs to, or just the folder name."""
+    entries = ([slug, *(aliases or [])] for slug, aliases in platform_map.items())
+    return next((names for names in entries if platform.lower() in {n.lower() for n in names}), [platform])
+
+
 def minui_tag(platform: str, core_id: str | None, platform_map: dict) -> str | None:
     """MinUI/NextUI pak tag for a platform folder (and core), from the platform map's aliases and cores.MINUI_TAGS.
 
     A core with its own pak (mGBA ships as MGBA) uses that tag; otherwise the platform's alias that is a MinUI tag (snes -> SFC)."""
     if core_id and core_id.upper() in MINUI_TAGS:
         return core_id.upper()
-    names = next(([slug, *(aliases or [])] for slug, aliases in platform_map.items()
-                  if platform.lower() in {a.lower() for a in [slug, *(aliases or [])]}), [platform])
-    return next((n.upper() for n in names if n.upper() in MINUI_TAGS), None)
+    return next((n.upper() for n in platform_names(platform, platform_map) if n.upper() in MINUI_TAGS), None)
+
+
+def pickles_cores(platform: str, platform_map: dict) -> tuple[str, ...]:
+    """Cores muOS can save this platform with, its default first. Empty when unknown."""
+    return next((PICKLES_CORES[n.lower()] for n in platform_names(platform, platform_map) if n.lower() in PICKLES_CORES), ())
+
+
+def offered_cores(profile: str, platform: str, platform_map: dict) -> list[str]:
+    """Cores the firmware keeps this platform's files per, its default first. Empty for whole-root firmware or an unknown platform."""
+    if profile == "minui":
+        tag = minui_tag(platform, None, platform_map)
+        paks = [tag, *([MINUI_SECOND_PAK[tag]] if tag in MINUI_SECOND_PAK else [])]
+        return list(dict.fromkeys(MINUI_PAKS[pak][0] for pak in paks if pak in MINUI_PAKS))
+    return list(pickles_cores(platform, platform_map)) if profile == "muos" else []
+
+
+def default_cores(profile: str, platform: str, local_roots: dict[str, Path | None], platform_map: dict) -> list[str]:
+    """Cores picked when the wizard sends none, over every kind the firmware syncs and the library has: the cores the server already has folders
+    for; saves sorted by core take only those (strict), anything else every MinUI pak (they all ship) or muOS's default."""
+    offered, picked = offered_cores(profile, platform, platform_map), set()
+    for k in [k for k in KINDS if PROFILES[profile][k] and local_roots.get(k)]:
+        root = local_roots[k]
+        matched = [c for c in offered if c in {normalize_core(f) for f in sorted_cores(root / platform)}]
+        strict = k == "save" and core_folders(root / platform)
+        picked |= set(matched or ([] if strict else offered if profile == "minui" else offered[:1]))
+    return [c for c in offered if c in picked]
+
+
+def sync_files(folder: Path) -> list[Path]:
+    """Files directly in a folder that can be saves or states (and their screenshots). Syncthing conflict copies are not:
+    they are settled under Needs You."""
+    return sorted(e for e in folder.iterdir() if e.is_file() and not e.name.startswith(".") and e.suffix.lower() not in IGNORED_EXTENSIONS
+                  and not LibraryScanner.SYNC_CONFLICT_PATTERN.match(e.name)) if folder.is_dir() else []
+
+
+def sorted_cores(platform_dir: Path) -> list[str]:
+    """Subfolders named for a known core."""
+    return sorted(e.name for e in platform_dir.iterdir() if e.is_dir() and normalize_core(e.name)) if platform_dir.is_dir() else []
+
+
+def core_folders(platform_dir: Path) -> list[str]:
+    """Core folders of a platform whose saves are sorted by core: none when any save sits directly in the platform folder."""
+    return [] if sync_files(platform_dir) else sorted_cores(platform_dir)
+
+
+SINGLE_FOLDER_NOTE = ("Saves and states are configured in one folder. Automated sync configs will only work for direct exports "
+                      "and states cannot be identified by core.")
+
+
+def library_layout(local_roots: dict[str, Path | None], known: set[str] | None = None) -> dict[str, str]:
+    """How each root keeps its platforms: "platform", "core", "mixed", or "" while no platform holds anything."""
+    layouts = {}
+    for kind, root in local_roots.items():
+        seen = set()
+        for platform in subdirs(root, known) if root else []:
+            loose, cores = sync_files(root / platform), sorted_cores(root / platform)
+            if loose:
+                seen.add("platform")
+            if cores and (kind == "state" or not loose):
+                seen.add("core")
+        layouts[kind] = seen.pop() if len(seen) == 1 else "mixed" if seen else ""
+    return layouts
+
+
+def library_structure(local_roots: dict[str, Path | None]) -> list[dict]:
+    """Where the sync folders differ from the layout device setup expects: {kind, platform, note}, kind and platform empty for the whole library."""
+    if local_roots["save"] == local_roots["state"]:
+        return [{"kind": "", "platform": "", "note": SINGLE_FOLDER_NOTE}]
+    notes = []
+    for kind, root in local_roots.items():
+        for platform in subdirs(root) if root else []:
+            loose, cores = sync_files(root / platform), sorted_cores(root / platform)
+            fix = {"fix": bool(loose and cores), "cores": cores}
+            if kind == "save" and loose and any(sync_files(root / platform / c) for c in cores):
+                note = "Save files are presented sorted both by platform alone and per-core. They will be synced as \"by platform\" only."
+            elif kind == "state" and loose and cores:
+                note = "Some states are not sorted by core. All non-1:1 automatic sync configs will only send states sorted by core."
+            elif kind == "state" and loose:
+                note = "States are not sorted by core. They can only be sent as 1:1 sync configs."
+            else:
+                continue
+            notes.append({"kind": kind, "platform": platform, "note": note, **fix})
+    return notes
+
+
+def share_entries(profile: str, platform: str, folders: list[str], picks: list[str], by_core: bool, platform_map: dict,
+                  kind: str = "save", sources: dict[str, str] | None = None) -> tuple[list[tuple], list[tuple[str, str]]]:
+    """(parts, slot, core) for each share a MinUI/NextUI or muOS Pickles device needs for a platform, and what it skips as
+    (folder, reason). `folders`: the platform's core folders on the server; `by_core`: the platform keeps this kind per core,
+    else one flat folder is shared once per picked core.
+    A picked core with no folder: saves sorted by core get only the core folder `sources[core]` names (shared again, so the
+    device sees the same saves), else none; otherwise (states, or nothing on the server yet) the folder is created, named as RetroArch names it."""
+    offered = offered_cores(profile, platform, platform_map)
+    if not offered:  # no core names known for this firmware: one flat share, and sorted folders have nowhere to go
+        return ([], [(f, "no matching core on this firmware") for f in folders]) if by_core else ([((platform,), 0, "")], [])
+    picks = [c for c in picks if c in offered]
+    if not by_core:
+        return [((platform,), slot, core) for slot, core in enumerate(picks or offered[:1])], []
+    have, sources = {normalize_core(f): f for f in folders}, sources or {}
+    wanted, skipped = [], []
+    for core in sorted(picks, key=lambda c: c not in have):  # a folder's own core takes its first share
+        if core in have:
+            wanted.append(((platform, have[core]), core))
+        elif kind == "save" and folders:
+            if sources.get(core) in folders:
+                wanted.append(((platform, sources[core]), core))
+        elif core in RETROARCH_FOLDERS:
+            wanted.append(((platform, RETROARCH_FOLDERS[core]), core))
+        else:
+            skipped.append((core, "no RetroArch folder name known for this core"))
+    slots: dict[tuple, int] = {}
+    entries = []
+    for parts, core in wanted:
+        entries.append((parts, slots.setdefault(parts, 0), core))
+        slots[parts] += 1
+    used = {parts[1] for parts, _ in wanted}
+    return entries, skipped + [(f, "no matching core on this firmware") for f in folders if normalize_core(f) not in offered and f not in used]
 
 
 def target(scope: str, kind: str, parts: tuple[str, ...], core: str = "", profile: str = "",
            platform_map: dict | None = None) -> tuple[str, bool]:
     """Folder on the device, relative to the device's base folder for this kind, and whether the name could be derived.
 
-    MinUI/NextUI: saves in Saves/<TAG>, states in .userdata/shared/<TAG>-<core> (minarch's core.saves_dir / states_dir)."""
+    MinUI/NextUI: saves in Saves/<TAG>, states in .userdata/shared/<TAG>-<core> (minarch's core.saves_dir / states_dir).
+    muOS: saves in pickles/sram/<core>/<platform>: the core the share feeds, else muOS's default for the platform.
+    DS runs in standalone DraStic, which keeps its own folder."""
     if scope == "tree":
         return "./", True
+    if profile == "muos":
+        if "nds" in [n.lower() for n in platform_names(parts[0], platform_map or {})]:
+            return "save/drastic/backup/", True
+        cores = pickles_cores(parts[0], platform_map or {})
+        save_core = core or (normalize_core(parts[1]) if len(parts) > 1 else next(iter(cores), "?"))
+        return f"pickles/sram/{save_core}/{parts[0]}/", bool(core or cores)
     if profile == "minui":
         platform, core = parts[0], core or (parts[1] if len(parts) > 1 else "")
         core_id = normalize_core(core) if core else None
@@ -110,6 +288,11 @@ def subdirs(path: Path, known: set[str] | None = None) -> list[str]:
     """Visible subfolders; with `known`, only those whose lowercased name is a known platform."""
     names = sorted(d.name for d in path.iterdir() if d.is_dir() and not d.name.startswith(".")) if path.is_dir() else []
     return [n for n in names if known is None or n.lower() in known]
+
+
+def storage_path(path: str) -> str:
+    """One spelling per muOS folder: a share added by hand under a card's mount is the same folder as under /run/muos/storage."""
+    return re.sub(r"^/mnt/(mmc|sdcard)/MUOS/", "/run/muos/storage/", path.rstrip("/"))
 
 
 def folder_id(kind: str, parts: tuple[str, ...]) -> str:
@@ -133,9 +316,9 @@ class Unit:
     folder_id: str = ""
     label: str = ""
     add_devices: list[str] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
     slot: int = 0  # >0: an extra share of the same path, for a device's second, third... core folder
     core: str = ""  # core folder this share feeds, for per-core devices
+    create: bool = False  # the server folder does not exist yet; apply makes it
     note: str = ""  # why the share looks unusual, when it is intended
     targets: dict[str, str] = field(default_factory=dict)  # device id -> folder on the device, relative to its base
     unconfirmed: list[str] = field(default_factory=list)  # device ids whose folder name is a guess
@@ -157,8 +340,9 @@ class SyncthingSetup:
         return {"my_id": my_id, "devices": self._call("GET", "/rest/config/devices"), "folders": self._call("GET", "/rest/config/folders")}
 
     @staticmethod
-    def info(snap: dict, local_roots: dict[str, Path | None], known: set[str] | None = None) -> dict:
-        """Devices with the shares they already have, platform and core folders, and a guess at Syncthing's own roots."""
+    def info(snap: dict, local_roots: dict[str, Path | None], known: set[str] | None = None, platform_map: dict | None = None) -> dict:
+        """Devices with the shares they already have, platform and core folders, a guess at Syncthing's own roots, and the
+        save cores to choose from, per profile and platform."""
         names = {d["deviceID"]: d["name"] for d in snap["devices"]}
         folders = [{"id": f["id"], "label": f["label"], "path": f["path"],
                     "devices": [names.get(d["deviceID"], d["deviceID"][:7]) for d in f["devices"] if d["deviceID"] != snap["my_id"]]}
@@ -175,8 +359,14 @@ class SyncthingSetup:
             guesses[kind] = host if host and any(p.is_relative_to(host) for p in paths) else fallback
         devices = [{"id": d["deviceID"], "name": d["name"], "shares": [f["label"] for f in folders if d["name"] in f["devices"]]}
                    for d in snap["devices"] if d["deviceID"] != snap["my_id"]]
+        single = local_roots["save"] == local_roots["state"]
         return {"my_id": snap["my_id"], "devices": devices, "folders": folders, "platforms": platforms, "root_guess": guesses,
-                "profiles": PROFILES}
+                "single_folder": SINGLE_FOLDER_NOTE if single else "", "profiles": {k: v for k, v in PROFILES.items() if not single or v["save"] == "tree"},
+                "layout": library_layout(local_roots, known),
+                "cores": {profile: {p: {"offered": offered, "default": default_cores(profile, p, local_roots, platform_map or {}),
+                                        "sources": {f: normalize_core(f) for f in core_folders(local_roots["save"] / p)} if local_roots["save"] else {}}
+                                    for p in sorted({*platforms["save"], *platforms["state"]})
+                                    if (offered := offered_cores(profile, p, platform_map or {}))} for profile in ("muos", "minui")}}
 
     @staticmethod
     def guess(snap: dict, st_roots: dict[str, str], device_id: str) -> dict:
@@ -192,14 +382,19 @@ class SyncthingSetup:
 
     @staticmethod
     def plan(snap: dict, local_roots: dict[str, Path | None], st_roots: dict[str, str],
-             assignments: list[dict], known: set[str] | None = None, platform_map: dict | None = None) -> tuple[list[Unit], list[dict]]:
+             assignments: list[dict], known: set[str] | None = None, platform_map: dict | None = None,
+             layout: dict[str, str] | None = None) -> tuple[list[Unit], list[dict]]:
         """What would change on the central Syncthing, deduped across devices: one share per path, with every device that wants it.
 
-        assignments: [{"device": id, "profile": key, "platforms": [..] or None for all}]. Pure: reads only the snapshot and the local tree.
+        assignments: [{"device": id, "profile": key, "platforms": [..] or None for all, "cores": {platform: [cores]},
+        "sources": {platform: {core: server core folder that feeds it}}}], a platform without cores taking default_cores. `layout` ({kind: "platform" | "core"}) is how platform folders that hold nothing yet are kept.
+        Pure: reads only the snapshot and the local tree.
         Also returns the device's existing shares under the roots that the plan does not account for (off-layout or deselected)."""
         names = {d["deviceID"]: d["name"] for d in snap["devices"]}
         wanted: dict[tuple[str, int], Unit] = {}
-        state_root = local_roots.get("state")
+        no_core: list[dict] = []
+        single = local_roots.get("save") == local_roots.get("state")
+        layout = layout or RECOMMENDED_LAYOUT
         for a in assignments:
             profile = PROFILES.get(a.get("profile"))
             if not profile:
@@ -207,37 +402,44 @@ class SyncthingSetup:
             device = a["device"]
             for kind in KINDS:
                 scope, root, st_root = profile[kind], local_roots.get(kind), st_roots.get(kind, "").rstrip("/")
-                if not st_root:
+                if not (scope and st_root) or (single and scope != "tree"):
                     continue
                 chosen = a.get("platforms")
                 plats = [p for p in subdirs(root, known) if chosen is None or p in chosen] if root else []
-                entries = []  # (parts, slot, core, warning)
-                if scope == "tree":
-                    entries = [((), 0, "", None)]
+                entries = [((), 0, "")] if scope == "tree" else []  # (parts, slot, core)
+                device_name = names.get(device, device[:7])
                 for p in plats if scope != "tree" else []:
-                    if scope == "content":
-                        entries.append(((p,), 0, "", None))
-                    elif scope == "content_core":
-                        cores = subdirs(root / p)
-                        entries += [((p, c), 0, c, None) for c in cores] or [((p,), 0, "", "no core folders found, shared per platform")]
-                    else:  # content_split_core: cores come from the states tree, where RetroArch already sorts by core
-                        cores = subdirs(state_root / p) if state_root else []
-                        entries += [((p,), i, c, None) for i, c in enumerate(cores)] or [((p,), 0, "", "no core folders found under states, one share")]
-                for parts, slot, core, warning in entries:
+                    loose, cores_here = bool(sync_files(root / p)), sorted_cores(root / p)
+                    empty = not loose and not cores_here
+                    folders = cores_here if scope == "content_core" else core_folders(root / p)
+                    if scope == "content_core" and not cores_here and (loose or layout.get(kind) == "platform"):
+                        no_core.append({"device": device, "device_name": device_name, "label": p, "path": str(PurePosixPath(st_root, p)),
+                                        "reason": "states not sorted by core"})
+                        continue
+                    known_cores = bool(offered_cores(a["profile"], p, platform_map or {}))
+                    by_core = scope == "content_core" or bool(folders) or (empty and layout.get(kind) == "core" and known_cores)
+                    picks = a.get("cores", {}).get(p) or default_cores(a["profile"], p, local_roots, platform_map or {})
+                    shares, skipped = share_entries(a["profile"], p, folders, picks, by_core, platform_map or {}, kind, a.get("sources", {}).get(p))
+                    entries += shares
+                    if not shares and not skipped:
+                        skipped = [("", "no matching core on this firmware")]
+                    no_core += [{"device": device, "device_name": device_name, "label": f"{p}/{folder}".rstrip("/"),
+                                 "path": str(PurePosixPath(st_root, p, folder)), "reason": reason} for folder, reason in skipped]
+                for parts, slot, core in entries:
                     path = str(PurePosixPath(st_root, *parts))
-                    unit = wanted.setdefault((path, slot), Unit(kind, parts, path, [], slot=slot, core=core))
+                    unit = wanted.setdefault((path, slot), Unit(kind, parts, path, [], slot=slot, core=core,
+                                                                create=len(parts) > 1 and not root.joinpath(*parts).is_dir()))
                     if device not in unit.devices:
                         unit.devices.append(device)
                     unit.targets[device], confirmed = target(scope, kind, parts, core, a["profile"], platform_map)
                     if not confirmed and device not in unit.unconfirmed:
                         unit.unconfirmed.append(device)
-                    if warning and warning not in unit.warnings:
-                        unit.warnings.append(warning)
         units = sorted(wanted.values(), key=lambda u: (KINDS.index(u.kind), u.path, u.slot))
         folders_at: dict[str, list[dict]] = {}
         for f in snap["folders"]:
             folders_at.setdefault(str(PurePosixPath(f["path"])), []).append(f)
         used: set[str] = set()
+        existing_ids = {f["id"] for f in snap["folders"]}
         for unit in units:
             # reuse the existing folder at this path that already reaches most of these devices
             free = [f for f in folders_at.get(unit.path, []) if f["id"] not in used]
@@ -252,8 +454,12 @@ class SyncthingSetup:
                 # an extra share of the same folder is named for the core it feeds (GBA_MGBA_SAVES), not numbered
                 parts = (*unit.parts, unit.core) if unit.slot else unit.parts
                 unit.folder_id, unit.label, unit.add_devices = folder_id(unit.kind, parts), folder_label(unit.kind, parts), list(unit.devices)
+                while unit.folder_id in existing_ids:  # taken by a share of another path; creating over it would move that share
+                    unit.folder_id += "-2"
             if unit.slot:
-                unit.note = "Re-exported because MinUI forces sorting by core"
+                unit.note = "Shared again: the device keeps one folder per core"
+            elif len(unit.parts) > 1 and normalize_core(unit.parts[1]) != unit.core:
+                unit.note = f"Saves from {unit.parts[1]}, fed to a core without its own folder"
         planned = {u.folder_id for u in units}
         local_plats = {kind: set(subdirs(root, known)) if root else set() for kind, root in local_roots.items()}
         unmatched = []
@@ -270,7 +476,7 @@ class SyncthingSetup:
                                           "path": path, "reason": "outside the RetroArch layout" if off and rel.parts else
                                           "whole root, but this firmware takes slices" if not rel.parts else "not in this plan"})
                         break
-        return units, unmatched
+        return units, unmatched + no_core
 
     @staticmethod
     def conflicts(snap: dict, units: list[Unit]) -> list[dict]:
@@ -292,14 +498,16 @@ class SyncthingSetup:
                                                      "label": folder["label"], "path": folder["path"], "overlaps": hits}
         return list(found.values())
 
-    def accept(self, units: list[Unit], server_id: str, device_id: str, bases: dict[str, str | None], name: str,
+    def accept(self, units: list[Unit], server_id: str, device_id: str, profile: dict, name: str,
                server_paths: dict[str, str], versioning: bool) -> tuple[list[str], list[str]]:
         """On the device's own Syncthing: add each planned share under its folder id at the planned path, which is what accepting
         it by hand does. Syncthing pairs it with the server's offer whenever the two connect, so this can run before the offer arrives.
         A share the device already has, by id or by path, is left alone; `server_paths` (folder id -> server path) explains what holds a path.
+        A new share gets the profile's ignore patterns before it first syncs.
         With `versioning`, every planned share on the device, new or already there, gets DEVICE_VERSIONING unless it has versioning. Returns what was accepted, and what was skipped and why."""
         snap = self.snapshot()
-        have_ids, have_paths = {f["id"]: f for f in snap["folders"]}, {f["path"].rstrip("/"): f for f in snap["folders"]}
+        have_ids, have_paths = {f["id"]: f for f in snap["folders"]}, {storage_path(f["path"]): f for f in snap["folders"]}
+        bases, ignore = profile["base"], profile.get("ignore")
         defaults, done, skipped = None, [], []
         for unit in units:
             if device_id not in unit.devices:
@@ -313,12 +521,10 @@ class SyncthingSetup:
                 skipped.append(f"{name}: skipped {unit.label}, this firmware has no known {unit.kind}s folder")
                 continue
             if device_id in unit.unconfirmed:
-                why = "no core folder under states yet; play it once on a device, then apply again" if unit.kind == "state" and not unit.core \
-                    else "its folder name on this firmware is unknown"
-                skipped.append(f"{name}: skipped {unit.label}, {why}")
+                skipped.append(f"{name}: skipped {unit.label}, its folder name on this firmware is unknown")
                 continue
             path = str(PurePosixPath(bases[unit.kind], unit.targets[device_id]))
-            if path in have_paths:
+            if path in have_paths:  # planned paths are already in storage_path spelling
                 held = have_paths[path]
                 if held["id"] in server_paths:
                     where, sides = f"which syncs with {server_paths[held['id']]} on the server", "on both sides"
@@ -330,8 +536,11 @@ class SyncthingSetup:
             defaults = defaults or self._call("GET", "/rest/config/defaults/folder")
             devices = [{"deviceID": d} for d in dict.fromkeys([snap["my_id"], server_id])]
             self._call("POST", "/rest/config/folders", json={**defaults, "id": unit.folder_id, "label": unit.label, "path": path,
-                                                             "type": "sendreceive", "devices": devices,
+                                                             "type": "sendreceive", "devices": devices, "paused": bool(ignore),
                                                              **({"versioning": versioned(defaults, DEVICE_VERSIONING)} if versioning else {})})
+            if ignore:
+                self._call("POST", "/rest/db/ignores", params={"folder": unit.folder_id}, json={"ignore": ignore})
+                self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json={"paused": False})
             have_paths[path] = {"id": unit.folder_id, "label": unit.label}
             done.append(f"{name}: accepted {unit.label} at {path}")
         return done, skipped
@@ -346,9 +555,10 @@ class SyncthingSetup:
             done.append(f"removed {r['device_name']} from {r['label']}")
         return done
 
-    def apply(self, units: list[Unit], my_id: str) -> list[str]:
+    def apply(self, units: list[Unit], my_id: str, local_roots: dict[str, Path | None]) -> list[str]:
         """Create missing folders and add devices to existing ones, and turn on versioning where a planned folder has none.
-        Never removes a device or a folder."""
+        A server folder marked `create` is made just before its share, and removed again if Syncthing refuses the share.
+        Never removes a device or a share."""
         done = []
         defaults = None
         for unit in units:
@@ -357,7 +567,15 @@ class SyncthingSetup:
                 devices = [{"deviceID": d} for d in dict.fromkeys([my_id, *unit.devices])]
                 folder = {**defaults, "id": unit.folder_id, "label": unit.label, "path": unit.path, "type": "sendreceive", "devices": devices,
                           "versioning": versioned(defaults)}
-                self._call("POST", "/rest/config/folders", json=folder)
+                local = local_roots[unit.kind].joinpath(*unit.parts) if unit.create else None
+                if local:
+                    local.mkdir(parents=True, exist_ok=True)
+                try:
+                    self._call("POST", "/rest/config/folders", json=folder)
+                except requests.RequestException:
+                    if local and not any(local.iterdir()):
+                        local.rmdir()
+                    raise
                 done.append(f"created {unit.label} ({unit.path})")
                 continue
             current = self._call("GET", f"/rest/config/folders/{unit.folder_id}")

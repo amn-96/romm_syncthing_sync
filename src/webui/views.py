@@ -4,13 +4,17 @@ from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 
+import yaml
+
 from ..conflict_resolution import ConflictResolution
-from ..library_classes import LibraryScanner
+from ..library_classes import LibraryScanner, RetroGameServer
 from ..store import KEY
 from ..sync_orchestrator import SyncOrchestrator
+from ..syncthing_setup import library_structure
 from ..two_way_sync import file_md5, iso
 
 SYNC_VERSION = (Path(__file__).parent.parent.parent / "VERSION").read_text().strip()
+DEFAULT_MAP = Path(__file__).parent.parent.parent / "platform_mapping.yaml"
 FILESYSTEM_TTL_SECONDS = 5
 
 
@@ -39,6 +43,11 @@ class WebContext:
     def romm_user(self) -> dict:
         me = self.user.get_me()
         return {key: me[key] for key in ("username", "role", "avatar_path")}
+
+    @staticmethod
+    def platform_map() -> dict:
+        """RomM slug -> local folder names: the user's mapping file, or the bundled one when none is set."""
+        return RetroGameServer._load_platform_mapping() or yaml.safe_load(DEFAULT_MAP.read_text()) or {}
 
     def sync_configuration(self) -> dict:
         """Environment settings that shape the sync, as shown in the web UI's read-only server info."""
@@ -141,8 +150,10 @@ class WebContext:
         cache = self.filesystem_cache
         if not cache or time.monotonic() - cache["at"] > FILESYSTEM_TTL_SECONDS:
             backups = self.conflicts.backups()
+            roots = {kind: self.cfg.sync_dir_for(kind) for kind in ("save", "state")}
             cache.update(at=time.monotonic(), syncthing_conflicts=self.syncthing_conflicts(),
                          duplicates=self.library_duplicates(),
+                         library_structure=library_structure(roots) if self.cfg.SYNCTHING_CONFIGURATOR else [],
                          backups={"count": len(backups), "size_bytes": sum(path.stat().st_size for path in backups),
                                   "retention_days": self.cfg.LOG_DB_RETENTION_DAYS})
         return cache
