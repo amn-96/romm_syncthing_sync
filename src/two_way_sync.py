@@ -13,7 +13,7 @@ import requests
 from loguru import logger
 
 from .config import Config
-from .cores import MINUI_TAGS, normalize_core
+from .cores import MINUI_TAGS, RETROARCH_FOLDERS, normalize_core
 from .games_class import Game, SaveFile, SaveState, paired_romm, state_slot
 from .library_classes import LibraryScanner
 from .syncthing import SyncthingResolver
@@ -178,6 +178,7 @@ class TwoWaySync:
         local_hash = file_md5(local.path)
         self.store.add_event("push", local_hash=local_hash, local_mtime=local.modified_at.isoformat(),
                              device=self.resolver.modified_by(local.path) if self.resolver else None, **key, **romm_fields(response, local_hash))
+        logger.info(f"Pushed {local.path.name} to RomM")
 
     def is_own_write(self, path: Path) -> bool:
         try:
@@ -232,7 +233,7 @@ class TwoWaySync:
         platform_dir = self.cfg.sync_dir_for(kind) / platform
         paths = {"content": platform_dir / file_name}
         if emulator:
-            paths["core"] = (self.core_folder(platform_dir, emulator) or platform_dir / emulator) / file_name
+            paths["core"] = (self.core_folder(platform_dir, emulator) or platform_dir / RETROARCH_FOLDERS.get(emulator, emulator)) / file_name
         return {layout: (path, f"{path.relative_to(platform_dir)} already exists" if path.exists() else None) for layout, path in paths.items()}
 
     def echo_of(self, game: Game, kind: str, romm: SaveFile | SaveState) -> SaveFile | SaveState | None:
@@ -252,8 +253,10 @@ class TwoWaySync:
                                      device="RomM", **key)
                 logger.debug(f"{romm.path.name} in RomM is a copy of {echo.path.name}: a RomM client echo, keeping the sync-folder copy")
             return
-        target, _ = self.download_target(game, kind, romm)
+        target, reason = self.download_target(game, kind, romm)
         if target is None:
+            if reason:
+                logger.debug(f"Not downloading {romm.path.name} for {game.name}: {reason}")
             return
         local = local_copy(kind, target, game.romm_platform_id, romm.emulator, romm.modified_at)
         self.pull(game.romm_id, kind, local, romm)

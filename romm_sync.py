@@ -41,7 +41,7 @@ def initialize_romm_sync(engine: TwoWaySync | None = None):
     logger.info("Building local and romm libraries. This may take a while for large libraries...")
     if app_cfg.FULL_INITIAL_SYNC == "false":
         logger.info("Initial sync skipped ('FULL_INITIAL_SYNC' = false).")
-        srv, lcl = SyncOrchestrator.build_libraries(app_cfg=app_cfg)
+        srv, lcl = SyncOrchestrator.build_libraries(app_cfg=app_cfg, unmatched_level="WARNING")
     else:
         logger.info("Performing initial sync.")
         init_state = SyncOrchestrator(local_library=None, romm_server=None, engine=engine)  # full_sync builds both libraries

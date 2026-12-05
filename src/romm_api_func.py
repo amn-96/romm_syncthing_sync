@@ -271,12 +271,14 @@ class RommUser:
     def download_content(self, kind: str, file_id: int) -> bytes:
         """File bytes of a RomM save or state. kind is "saves" or "states"."""
         response = requests.get(f"{self.url}/api/{kind}/{file_id}/content", **self._auth_kwargs())
+        logger.debug(f"GET {response.url} - {response.status_code}")
         response.raise_for_status()
         return response.content
 
     def delete_content(self, kind: str, file_id: int) -> None:
         """Delete one RomM save or state. kind is "saves" or "states"."""
         response = requests.post(f"{self.url}/api/{kind}/delete", json={kind: [file_id]}, **self._auth_kwargs())
+        logger.debug(f"POST {response.url} (id {file_id}) - {response.status_code}")
         response.raise_for_status()
         with self._own_lock:
             self._own_deletes.add((kind, file_id))
@@ -288,6 +290,7 @@ class RommUser:
         device.raise_for_status()
         response = requests.post(f"{self.url}/api/sync/negotiate", json={"device_id": device.json()["device_id"], "saves": saves},
                                  **self._auth_kwargs())
+        logger.debug(f"POST {response.url} ({len(saves)} save(s)) - {response.status_code}")
         response.raise_for_status()
         return response.json()
 

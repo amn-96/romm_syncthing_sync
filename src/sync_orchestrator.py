@@ -101,15 +101,16 @@ class SyncOrchestrator:
         self.app_cfg = get_config()
     
     @staticmethod
-    def build_libraries(app_cfg, progress: SyncProgress | None = None):
-        """Build fresh local and romm libraries in one step. For iniitialization."""
+    def build_libraries(app_cfg, progress: SyncProgress | None = None, unmatched_level: str = "DEBUG"):
+        """Build fresh local and romm libraries in one step. For iniitialization.
+        Unmatched games log at `unmatched_level`: WARNING at startup or on a full sync, so incremental passes don't repeat them."""
         lcl = LocalLibrary(app_cfg.sync_dirs)
         lcl.build_local_library()
         if progress:
             progress.start(len(lcl.games))
         srv = RetroGameServer.build_romm_library(app_cfg.ROMM_CREDENTIALS, on_page=progress and progress.romm_page,
-                                                 local_platforms=lcl.platform_folders())
-        LibraryScanner.match_to_romm(list(lcl.games.values()), srv)
+                                                 local_platforms=lcl.platform_folders(), unmatched_level=unmatched_level)
+        LibraryScanner.match_to_romm(list(lcl.games.values()), srv, unmatched_level)
         
         return srv, lcl
 
@@ -128,7 +129,7 @@ class SyncOrchestrator:
                     game.fetch_romm_saves()
                     game.fetch_romm_states()
                 except Exception as e:
-                    logger.error(f"Failed to fetch ROMM data for {game.name}: {e}")
+                    logger.exception(f"Failed to fetch ROMM data for {game.name}: {e}")
 
     @staticmethod
     def _push_local_to_romm(games: List[Game], force: bool, engine: TwoWaySync | None = None) -> tuple[List[Game], List[tuple[Game, Exception]]]:
@@ -152,7 +153,7 @@ class SyncOrchestrator:
                     game.sync_local_states_to_remote(force, engine)
                     successful.append(game)
                 except Exception as e:
-                    logger.error(f"Failed to sync {game.name} to ROMM: {e}")
+                    logger.exception(f"Failed to sync {game.name} to ROMM: {e}")
                     failed.append((game, e))
         return successful, failed
 
@@ -227,7 +228,7 @@ class SyncOrchestrator:
             try:
                 game.pull_from_romm(self.engine)
             except Exception as e:
-                logger.error(f"[PULL] Failed to pull {game.name}: {e}")
+                logger.exception(f"[PULL] Failed to pull {game.name}: {e}")
                 failed.append((game, e))
             if progress:
                 progress.advance()
@@ -247,7 +248,7 @@ class SyncOrchestrator:
             result.games_synced, result.games_failed, result.success = games, failed, not failed
         except Exception as e:
             result.error_message = str(e)
-            logger.error(f"[PULL] Failed! {e}", exc_info=True)
+            logger.exception(f"[PULL] Failed! {e}")
         return result
 
     @synchronized
@@ -264,7 +265,7 @@ class SyncOrchestrator:
         result = SyncResult()
 
         # Initialize a fresh state for the romm library and local library
-        self.srv, self.lcl = self.build_libraries(self.app_cfg, SYNC_PROGRESS)
+        self.srv, self.lcl = self.build_libraries(self.app_cfg, SYNC_PROGRESS, unmatched_level="WARNING")
         if self.engine:
             self.engine.begin_run("full")
 
@@ -313,7 +314,7 @@ class SyncOrchestrator:
                 logger.warning(f"[FULLSYNC] {len(result.games_failed)} games failed to sync")
             if result.unmatched_games:
                 logger.info(f"[FULLSYNC] {len(result.unmatched_games)} games could not be matched to ROMM")
-                logger.info(f"[FULLSYNC] Unmatched games: {', '.join([ug.name for ug in result.unmatched_games])}")
+                logger.debug(f"[FULLSYNC] Unmatched games: {', '.join([ug.name for ug in result.unmatched_games])}")
 
             logger.info("---------- Full sync completed ----------")
             SYNC_PROGRESS.finish()
@@ -323,7 +324,7 @@ class SyncOrchestrator:
         except Exception as e:
             result.success = False
             result.error_message = str(e)
-            logger.error(f"[FULLSYNC] Failed! {e}", exc_info=True)
+            logger.exception(f"[FULLSYNC] Failed! {e}")
             return result
 
     @synchronized
@@ -367,9 +368,7 @@ class SyncOrchestrator:
 
             if not games_to_sync:
                 logger.info("[WATCHDOGSYNC] No games in ROMM library found matching local library. Will not sync.")
-                result.success = False
-                result.games_synced, result.games_failed = [], []
-                result.error_message = "No matched games found for syncing"
+                result.success = True
                 return result
 
             logger.info(f"[WATCHDOGSYNC] Syncing save data for {len(games_to_sync)} games...")
@@ -396,7 +395,7 @@ class SyncOrchestrator:
         except Exception as e:
             result.success = False
             result.error_message = str(e)
-            logger.error(f"[WATCHDOGSYNC] Failed! {e}", exc_info=True)
+            logger.exception(f"[WATCHDOGSYNC] Failed! {e}")
             return result
 
 
@@ -466,7 +465,7 @@ class WatchdogSyncManager:
                     logger.warning(f"{len(result.games_failed)} games failed to sync")
 
         except Exception as e:
-            logger.error(f"Failed to execute sync: {e}", exc_info=True)
+            logger.exception(f"Failed to execute sync: {e}")
         finally:
 
             logger.info("---------- Continuing to watch for file changes ----------")
@@ -502,7 +501,7 @@ class PeriodicSyncManager:
                     self.orchestrator.full_sync(force_sync=self.force_sync)
                     logger.info(f"Periodic sync completed in {round(tpc() - t0, 2)} s.")
                 except Exception as e:
-                    logger.error(f"Sync failed: {e}")
+                    logger.exception(f"Sync failed: {e}")
         finally:
             logger.info("Exiting ('Periodic' sync mode)...")
 

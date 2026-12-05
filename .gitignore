@@ -9,3 +9,4 @@ build
 .env.test
 .env.test*
 .claude/worktrees/
+*.swp

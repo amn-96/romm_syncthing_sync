@@ -156,7 +156,7 @@ States are tracked by file name, so `Game.state` and `Game.state1` are separate.
 
 **Core folders.** A subfolder of a platform folder is a core folder if its name resolves to a core id: a core known to RomM's web player (EmulatorJS), a built-in RetroArch folder name such as `Beetle PCE Fast` (aliases are in `src/cores.py`), or one you add under `cores:` in `platform_mapping.yaml`. Case and punctuation are ignored (`mGBA` is `mgba`). The folder name becomes the save's emulator in RomM. Other subfolders are skipped with a warning, and dot-folders (`.stversions`, `.stfolder`) silently.
 
-Sorting by core is recommended: RomM's web-player saves arrive with an emulator, so with a core folder a pull has an exact destination, and the emulator is how the web player finds a file.
+Recommended: saves flat per platform, states in core folders (states only load in the core that wrote them). A RomM save that arrives with an emulator and no matching core folder waits under Needs you, where **Add to Local** puts it flat or in a core folder.
 
 ## 5. Files that exist only in RomM
 

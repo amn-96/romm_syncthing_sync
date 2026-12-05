@@ -16,11 +16,11 @@ EMULATORJS_CORES = {
 
 # Real RetroArch cores that browser play can't load. Still synced, so their states aren't lost.
 OTHER_RETROARCH_CORES = {
-    "gpsp", "swanstation", "mednafen_pce_fast", "melonds_ds",
+    "gpsp", "pokemini", "race", "fake08", "swanstation", "mednafen_pce_fast", "melonds_ds",
     "mednafen_psx", "mednafen_supafaust", "mednafen_snes", "mednafen_supergrafx", "mednafen_lynx",
     "duckstation", "mesen", "mesen_s", "bsnes_hd_beta", "snes9x2002", "snes9x2005", "snes9x2005_plus", "snes9x2010",
     "gearboy", "sameboy", "tgbdual", "vbam", "vba_next", "flycast", "dolphin", "citra", "kronos", "blastem", "gearsystem",
-    "potator", "mame", "genesis_plus_gx_wide", "fmsx", "bluemsx", "fuse",
+    "potator", "mame", "genesis_plus_gx_wide", "fmsx", "bluemsx", "fuse", "quicknes", "stella", "geargrafx",
 }
 
 # MinUI/NextUI system tags. A RomM client on those devices (Grout) sends the save's folder name, which is the system pak's
@@ -30,6 +30,24 @@ MINUI_TAGS = {"FC", "GB", "GBC", "GBA", "MGBA", "SGB", "SFC", "SUPA", "MD", "GG"
               "32X", "A2600", "A5200", "A7800", "C128", "C64", "COLECO", "CPC", "FBN", "FDS", "LYNX", "MSX", "PET", "PLUS4",
               "PRBOOM", "PUAE", "SEGACD", "SG1000", "VIC",
               "N64", "NDS", "DC", "PS2", "PSP", "3DS", "WS", "WSC"}
+
+# The core each NextUI pak runs (its launch.sh EMU_EXE) and the RetroArch "sort by core" folder name of that core (libretro `corename`).
+MINUI_PAKS = {
+    "FC": ("fceumm", "FCEUmm"), "GB": ("gambatte", "Gambatte"), "GBC": ("gambatte", "Gambatte"), "GBA": ("gpsp", "gpSP"),
+    "MGBA": ("mgba", "mGBA"), "SGB": ("mgba", "mGBA"), "MD": ("picodrive", "PicoDrive"), "GG": ("picodrive", "PicoDrive"),
+    "SMS": ("picodrive", "PicoDrive"), "PS": ("pcsx_rearmed", "PCSX-ReARMed"), "SFC": ("snes9x", "Snes9x"),
+    "PCE": ("mednafen_pce_fast", "Beetle PCE Fast"), "PKM": ("pokemini", "PokeMini"), "NGP": ("race", "RACE"), "NGPC": ("race", "RACE"),
+    "VB": ("mednafen_vb", "Beetle VB"), "P8": ("fake08", "FAKE-08"), "SUPA": ("mednafen_supafaust", "Beetle Supafaust"),
+}
+RETROARCH_FOLDERS = dict(MINUI_PAKS.values()) | {
+    "gearboy": "Gearboy", "sameboy": "SameBoy", "nestopia": "Nestopia", "quicknes": "QuickNES", "snes9x2002": "Snes9x 2002",
+    "snes9x2005_plus": "Snes9x 2005 Plus", "genesis_plus_gx": "Genesis Plus GX", "genesis_plus_gx_wide": "Genesis Plus GX Wide",
+    "gearsystem": "Gearsystem", "mednafen_pce": "Beetle PCE", "mednafen_supergrafx": "Beetle SuperGrafx", "geargrafx": "Geargrafx",
+    "duckstation": "DuckStation", "swanstation": "SwanStation", "mupen64plus_next": "Mupen64Plus-Next", "bluemsx": "blueMSX",
+    "mednafen_ngp": "Beetle NeoPop", "fbneo": "FinalBurn Neo", "mednafen_wswan": "Beetle WonderSwan", "handy": "Handy",
+    "mednafen_lynx": "Beetle Lynx", "stella2014": "Stella 2014", "stella": "Stella", "prosystem": "ProSystem",
+    "gearcoleco": "Gearcoleco", "fmsx": "fMSX",
+}
 
 # RetroArch folder names (the core's libretro `corename`) whose snake_case form isn't the core ID.
 CORE_ALIASES = {
@@ -56,6 +74,7 @@ CORE_ALIASES = {
     "snes9x_2005": "snes9x2005",
     "snes9x_2005_plus": "snes9x2005_plus",
     "snes9x_2010": "snes9x2010",
+    "fake_08": "fake08",
     "tgb_dual": "tgbdual",
     "vba_m": "vbam",
 }

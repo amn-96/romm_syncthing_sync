@@ -89,7 +89,9 @@ For this type of sync, use ONLY:
 
 **ALL_SYNC_FOLDER**: the directory on your machine
 
-### Separate save and state parents
+Saves sync fine this way. States carry no record of the core that wrote them, so there is no guarantee a state loads on a device running a different emulator for that platform.
+
+### Separate save and state parents (recommended)
 This is the way I do it because CFW's like MuOS and MinUI/NextUI put their saves and states in completely different places, but still sort by content directory. On Android, you would set your save and state save locations to be different but retain the "Sort by Content Directory" (ONLY!) setting.
 ```
 {SAVE_SYNC_FOLDER}/
@@ -99,10 +101,12 @@ This is the way I do it because CFW's like MuOS and MinUI/NextUI put their saves
     ├── Another Game.srm
 {STATE_SYNC_FOLDER}/
 ├── Nintendo 64/
-│   ├── Game Name.state
-│   └── Game Name.state.png
+│   └── Mupen64Plus-Next/
+│       ├── Game Name.state
+│       └── Game Name.state.png
 └── Game Boy Advance/
-    └── Another Game.state
+    └── mGBA/
+        └── Another Game.state
 ```
 For this, use:
 
@@ -122,7 +126,7 @@ If you also sort your saves and/or states by core (**in addition to "by content 
         └── Game Name.state.png
 ```
 
-Enabling **Sort Saves/States by Core** is recommended: it keeps files organized and makes syncing with RomM's web player more seamless, since files in a core folder are sent to RomM with that core as their emulator. It is also generally easier to sync with different CFW's using this setting.
+Recommended: sort **states** by core, and keep **saves** flat in the platform folder. States only load in the core that wrote them, so the core folder keeps them apart and is sent to RomM as their emulator. Saves work across a platform's cores, so one flat folder can be shared into every device's layout. Saves sorted by core are supported too, but then each core folder only reaches devices running that same core.
 
 (This was added in `1.6.0` to try and mitigate the quagmire of syncthing folder-fu needed for CFW's that are irritatingly opinionated on how they layout saves and states *cough* muos pickles *cough*.)
 

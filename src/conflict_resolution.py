@@ -4,9 +4,12 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import requests
 from loguru import logger
 
+from .cores import normalize_core
 from .games_class import Game, SaveFile, SaveState
+from .layout_migration import plan_migration, screenshot
 from .library_classes import LibraryScanner
 from .two_way_sync import TwoWaySync, file_md5, iso, local_copy, romm_fields
 
@@ -101,6 +104,68 @@ class ConflictResolution:
                                   device="web UI", backup_path=str(backup_path))
         self.sync.store.delete_library_row(row)
         logger.info(f"Deleted {file_name} from RomM (backup: {backup_path.name})")
+
+    def migrate_layout(self, kind: str, platform: str, layout: str, core_folder: str) -> tuple[list[str], list[str]]:
+        """Apply a library structure fix (layout_migration.plan_migration). Each file is backed up before it moves. A moved file keeps its sync history: its events move to
+        the new emulator key and gain a "migrate" event. A save moved into a core folder is re-filed in RomM under that core, since
+        a core-folder save only pairs with a RomM row of its emulator; the old row is backed up and deleted.
+        Returns what moved and what stayed, with why."""
+        platform_dir = self.sync.cfg.sync_dir_for(kind) / platform
+        rows = {row["local_path"]: row for row in self.sync.store.library() if row["local_path"]}
+        moved, stayed = [], []
+        for move in plan_migration(kind, platform_dir, layout, core_folder):
+            name = move.source.relative_to(platform_dir)
+            row = rows.get(str(move.source))
+            emulator = "" if not move.target or move.target.parent == platform_dir else normalize_core(move.target.parent.name)
+            if not move.target:
+                why = move.why
+            elif row and row["status"] in ("conflict", "differs"):
+                why = "it has an open issue under Needs You"
+            elif row and self.sync.store.has_history(row["rom_id"], kind, row["file_name"], emulator):
+                why = f"{move.target.relative_to(platform_dir)} already has sync history from an earlier file"
+            else:
+                why = ""
+            if why:
+                stayed.append(f"{name}: {why}")
+                continue
+            self._backup(row["rom_id"] if row else 0, move.source.name, move.source.read_bytes())
+            move.target.parent.mkdir(exist_ok=True)
+            os.replace(move.source, move.target)
+            if kind == "state" and screenshot(move.source).exists() and not screenshot(move.target).exists():
+                os.replace(screenshot(move.source), screenshot(move.target))
+            moved.append(f"{name} → {move.target.relative_to(platform_dir)}")
+            if not row:
+                continue
+            self.sync.store.rekey(row, emulator)
+            key = {"rom_id": row["rom_id"], "kind": kind, "file_name": row["file_name"], "emulator": emulator}
+            self.sync.store.add_event("migrate", **key, local_hash=row["local_hash"], local_mtime=row["local_mtime"], device="web UI")
+            self.sync.store.delete_library_row(row)
+            if kind == "save" and emulator and row["romm_file_id"]:
+                try:
+                    self._refile(row, move.target, emulator)
+                except (OSError, RuntimeError, requests.RequestException) as error:
+                    logger.error(f"Moved {move.target.name}, but could not re-file it in RomM under {emulator}: {error}")
+                    stayed.append(f"{name}: moved, but not re-filed in RomM under {emulator} ({error})")
+            self.sync.store.update_library_row(row | {**key, "local_path": str(move.target)})
+        logger.info(f"Library structure fix for {kind}s in {platform}: moved {len(moved)}, left {len(stayed)}")
+        return moved, stayed
+
+    def _refile(self, row: dict, path: Path, emulator: str) -> None:
+        """Upload a save under `emulator` unless RomM already has it there, then back up and delete the row it paired with before."""
+        romm_saves = self.sync.user.saves.get(rom_id=row["rom_id"])
+        paired = next(s for s in romm_saves if s["id"] == row["romm_file_id"])
+        if (paired.get("emulator") or "") == emulator:
+            return
+        if not any(s["file_name"] == row["file_name"] and (s.get("emulator") or "") == emulator for s in romm_saves):
+            local = local_copy("save", path, row["platform_id"], emulator, datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc))
+
+            def upload() -> dict:
+                response = self.sync.user.saves.add(obj=local, rom_id=row["rom_id"], emulator=emulator)
+                if "id" not in response:
+                    raise RuntimeError(f"RomM rejected the upload: {response}")
+                return response
+            self.sync.push(row["rom_id"], "save", local, upload)
+        self.delete_from_romm(row | {"emulator": emulator})
 
     def resolve_library_duplicate(self, keep: Path, others: list[Path]) -> None:
         """Keep one copy of a file that sits in both the platform folder and a core folder; the others move to the backup folder."""

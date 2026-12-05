@@ -100,6 +100,15 @@ class Store:
                            (rom_id, kind, file_name, emulator))
         return rows[0] if rows else None
 
+    def has_history(self, rom_id: int, kind: str, file_name: str, emulator: str) -> bool:
+        return bool(self._query("SELECT 1 FROM sync_events WHERE rom_id=? AND kind=? AND file_name=? AND emulator=? LIMIT 1",
+                                (rom_id, kind, file_name, emulator)))
+
+    def rekey(self, row: dict, emulator: str) -> None:
+        """Move a file's whole history to another emulator key, after the file moved between a platform folder and a core folder."""
+        self._write("UPDATE sync_events SET emulator=? WHERE rom_id=? AND kind=? AND file_name=? AND emulator=?",
+                    (emulator, *(row[c] for c in KEY)))
+
     def last_synced(self) -> dict[tuple, str]:
         """Time of each file's newest baseline, keyed by KEY."""
         rows = self._query(f"SELECT {', '.join(KEY)}, MAX(ts) AS ts FROM sync_events WHERE action IN ({BASELINE_ACTIONS}) AND success=1 "
