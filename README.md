@@ -3,7 +3,7 @@
 [![Release](https://img.shields.io/github/v/release/amn-96/romm_syncthing_sync)](https://github.com/amn-96/romm_syncthing_sync/releases)
 [![License: MIT](https://img.shields.io/github/license/amn-96/romm_syncthing_sync)](https://github.com/amn-96/romm_syncthing_sync/blob/public/LICENSE)
 [![Docker image](https://img.shields.io/badge/ghcr.io-romm__syncthing__sync-blue?logo=docker&logoColor=white)](https://github.com/amn-96/romm_syncthing_sync/pkgs/container/romm_syncthing_sync)
-[![RomM 5.x](https://img.shields.io/badge/RomM-5.x-orange)](https://romm.app/)
+[![RomM Feature Support: 5.5.x](https://img.shields.io/badge/RomM_Feature_Support-5.5.x-orange)](https://romm.app/)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/amn96)
 
 ![icon](docs/romm_sync-icon.png)
@@ -88,7 +88,13 @@ STATE_SYNC_FOLDER=/path/to/states
 
 PLATFORM_MAP_FILE=./platform_mapping.yaml
 DATA_DIR=./romm_sync_data
+
+# Web UI login (recommended)
+WEBUI_USERNAME=admin
+WEBUI_PASSWORD=a-strong-password
+WEBUI_API_KEY=output-of-openssl-rand-hex-32
 ```
+Generate the API key with `openssl rand -hex 32`. It lets scripts and agents call the API without the password. Set all three or none: romm_sync refuses to start with only some of them.
 See the [Configuration Guide](CONFIGURATION_GUIDE.md) for [RomM authentication](CONFIGURATION_GUIDE.md#romm-configuration), [sync modes](CONFIGURATION_GUIDE.md#sync-mode), and [all optional variables](CONFIGURATION_GUIDE.md#optional-variables).
 
 ## Spin it up!
@@ -137,7 +143,7 @@ Files that differ between the two sides, downloads RomM can't deliver, and Synct
 The full walkthrough, including resolving differences and RomM files that were not downloaded, is in [docs/WEBUI.md](docs/WEBUI.md). See [Web UI](CONFIGURATION_GUIDE.md#web-ui) for push-only vs two-way mode, conflict resolution, and the [history database](CONFIGURATION_GUIDE.md#history-database).
 
 ### Security Notice
-As of now, the UI has no login. **Please keep it on your LAN only** and *do not expose the port* unless you know what you're doing and have your own proxy/auth setup.
+This dashboard supports HTTP Basic Auth and an API key (see the [Configuration Guide](CONFIGURATION_GUIDE.md#optional-variables)) as simple security. I do not expose any of my ports and I don't plan to set up extra security to account for it, nor have I done additional security hardening beyond the basics (see [WEBUI.md](docs/WEBUI.md)). **Please keep this on your LAN only unless you know what you're doing and have your own auth middleware.** I would recommend using a reverse proxy with HTTPS regardless.
 
 ### Warning
 With a two-way sync, this application now has the potential to *delete your saves*. Backups are always taken, placed in `/data/backup`, and no destructive operation is ever performed without user intervention, but please make your own backups and use Syncthing file versioning as cheap insurance. I am not responsible for anything you accidentally delete.

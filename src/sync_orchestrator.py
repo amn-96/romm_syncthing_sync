@@ -14,8 +14,10 @@ from collections import Counter, defaultdict, namedtuple
 from time import perf_counter as tpc
 
 from .games_class import Game
+from .text import plural
 from .conflict_resolution import ConflictResolution
 from .two_way_sync import TwoWaySync
+from .snapshots import SnapshotBlocked
 from .library_classes import LocalLibrary, RetroGameServer, LibraryScanner
 from .config import get_config, METADATA_FILE_FILTERS
 from watchdog.events import FileSystemEventHandler
@@ -99,7 +101,7 @@ class SyncOrchestrator:
         self.srv = romm_server
         self.engine = engine
         self.app_cfg = get_config()
-    
+
     @staticmethod
     def build_libraries(app_cfg, progress: SyncProgress | None = None, unmatched_level: str = "DEBUG"):
         """Build fresh local and romm libraries in one step. For iniitialization.
@@ -114,8 +116,7 @@ class SyncOrchestrator:
         
         return srv, lcl
 
-    @staticmethod
-    def _fetch_romm_data(games: List[Game]) -> None:
+    def _fetch_romm_data(self, games: List[Game]) -> None:
         """Fetch current saves and states from ROMM for given games.
 
         Args:
@@ -128,6 +129,10 @@ class SyncOrchestrator:
                 try:
                     game.fetch_romm_saves()
                     game.fetch_romm_states()
+                    if self.engine:
+                        self.engine.snapshots.use_as_romm_side(game)
+                except SnapshotBlocked:  # logged by the snapshot plan; the push skips the game
+                    pass
                 except Exception as e:
                     logger.exception(f"Failed to fetch ROMM data for {game.name}: {e}")
 
@@ -143,18 +148,27 @@ class SyncOrchestrator:
         """
         successful = []
         failed = []
+        snapshots_pushed = 0
 
         for game in games:
             SYNC_PROGRESS.advance()
             if game.is_matched:
                 logger.debug(f"Pushing local save data for {game.name} to ROMM.")
                 try:
+                    plan = engine.snapshots.plan(game) if engine else None
+                    game.snapshot_paths = plan.paths if plan else set()
                     game.sync_local_saves_to_remote(force, engine)
                     game.sync_local_states_to_remote(force, engine)
+                    if plan:
+                        snapshots_pushed += engine.snapshots.sync(game, plan)
                     successful.append(game)
+                except SnapshotBlocked:  # logged by the snapshot plan
+                    continue
                 except Exception as e:
                     logger.exception(f"Failed to sync {game.name} to ROMM: {e}")
                     failed.append((game, e))
+        if snapshots_pushed:
+            logger.info(f"Pushed {plural(snapshots_pushed, 'snapshot')} to RomM")
         return successful, failed
 
     def _record_run(self, games: List[Game], failed: list, partial: bool, unmatched: List[Game] = ()) -> None:
@@ -197,7 +211,7 @@ class SyncOrchestrator:
         game.set_romm_data(romm_game)
         return game
 
-    def _pull_pass(self, progress: SyncProgress | None = None) -> tuple[List[Game], List[tuple[Game, Exception]]]:
+    def _pull_pass(self, progress: SyncProgress | None = None, layout: dict[str, str] | None = None) -> tuple[List[Game], List[tuple[Game, Exception]]]:
         """Bring RomM-side changes and RomM-only files into the sync folders, for the platforms that have a folder there.
         All of the user's saves and states are fetched in two requests rather than two per game."""
         managed = self._managed_platforms()
@@ -213,20 +227,27 @@ class SyncOrchestrator:
         romm_games = {g['id']: g for g in self.srv.library
                       if g['platform_slug'] in managed and stems[(g['platform_slug'], Path(g['fs_name']).stem)] == 1}
         local_games = {g.romm_id: g for g in self.lcl.games.values() if g.is_matched}
-        games = []
+        games, failed = [], []
         for rom_id in (saves_by_rom.keys() | states_by_rom.keys()) & romm_games.keys():
             game = local_games.get(rom_id) or self._new_local_game(romm_games[rom_id], managed[romm_games[rom_id]['platform_slug']])
             game.set_romm_saves(saves_by_rom[rom_id])
             game.set_romm_states(states_by_rom[rom_id])
+            try:
+                self.engine.snapshots.use_as_romm_side(game)
+            except SnapshotBlocked:  # logged by the snapshot plan
+                continue
+            except Exception as e:  # its per-file rows may be older than its snapshot, so pulling from them could undo a sync
+                logger.exception(f"[PULL] Skipping {game.name}: could not read its snapshot from RomM: {e}")
+                failed.append((game, e))
+                continue
             games.append(game)
 
         self.engine.negotiate(games)
         if progress:
             progress.games_to_pull(len(games))
-        failed = []
         for game in games:
             try:
-                game.pull_from_romm(self.engine)
+                game.pull_from_romm(self.engine, layout)
             except Exception as e:
                 logger.exception(f"[PULL] Failed to pull {game.name}: {e}")
                 failed.append((game, e))
@@ -235,19 +256,20 @@ class SyncOrchestrator:
         return games, failed
 
     @synchronized
-    def pull_from_romm(self) -> SyncResult:
-        """Scheduled pull (watch mode): nothing else notices changes made on the RomM side. Never pushes."""
+    def pull_from_romm(self, layout: dict[str, str] | None = None) -> SyncResult:
+        """Scheduled pull (watch mode): nothing else notices changes made on the RomM side. Never pushes.
+        With `layout`, the onboarding fill: RomM files land in that layout, core folders created as needed."""
         logger.info("---------- Starting pull from ROMM ----------")
         result = SyncResult()
         try:
             self.srv, self.lcl = self.build_libraries(self.app_cfg, SYNC_PROGRESS)
-            self.engine.begin_run("scheduled_pull")
-            games, failed = self._pull_pass(SYNC_PROGRESS)
+            self.engine.begin_run("onboarding_fill" if layout else "scheduled_pull")
+            games, failed = self._pull_pass(SYNC_PROGRESS, layout)
             self._record_run(games, failed, partial=True)
             SYNC_PROGRESS.finish()
             result.games_synced, result.games_failed, result.success = games, failed, not failed
         except Exception as e:
-            result.error_message = str(e)
+            result.error_message = self.engine.failure_text(e)
             logger.exception(f"[PULL] Failed! {e}")
         return result
 
@@ -323,7 +345,7 @@ class SyncOrchestrator:
 
         except Exception as e:
             result.success = False
-            result.error_message = str(e)
+            result.error_message = self.engine.failure_text(e)
             logger.exception(f"[FULLSYNC] Failed! {e}")
             return result
 
@@ -394,7 +416,7 @@ class SyncOrchestrator:
 
         except Exception as e:
             result.success = False
-            result.error_message = str(e)
+            result.error_message = self.engine.failure_text(e)
             logger.exception(f"[WATCHDOGSYNC] Failed! {e}")
             return result
 

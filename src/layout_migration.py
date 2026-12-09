@@ -35,7 +35,7 @@ def plan_migration(kind: str, platform_dir: Path, layout: str, core_folder: str 
     """Every file the fix would move, and every file it leaves, with why. `core_folder` is an existing core folder's name."""
     cores = sorted_cores(platform_dir)
     if layout not in LAYOUTS[kind] or (layout == "core" and core_folder not in cores):
-        raise ValueError(f"{layout} with core folder {core_folder!r} is not a fix for {kind}s in {platform_dir.name}")
+        raise ValueError(f"Can't move {platform_dir.name} {kind}s to {layout} with core folder {core_folder}.")
     if layout == "content":
         candidates = [(f, platform_dir, "") for c in cores for f in sync_files(platform_dir / c)]
     elif kind == "save":
@@ -51,15 +51,15 @@ def plan_migration(kind: str, platform_dir: Path, layout: str, core_folder: str 
             elif folder := next((c for c in cores if fits(detected, normalize_core(c))), None):
                 candidates.append((f, platform_dir / folder, f"Detected: {detected}"))
             else:
-                candidates.append((f, None, f"{detected} state, and there is no core folder for {detected}"))
+                candidates.append((f, None, f"It's a {detected} state, and there's no core folder for {detected}."))
     pending = {f for c in {source.parent for source, _, _ in candidates} for f in conflicted(c)}
     moves, taken = [], set()
     for source, folder, why in candidates:
         target = folder / source.name if folder else None
         if source.name in pending:
-            target, why = None, "it has a Syncthing conflict copy; resolve that under Needs You first"
+            target, why = None, "It has a Syncthing conflict copy. Resolve that under Needs You first."
         elif target and (target.exists() or target in taken):
-            target, why = None, f"{target.relative_to(platform_dir)} already exists"
+            target, why = None, f"{target.relative_to(platform_dir)} already exists."
         taken.add(target)
         moves.append(Move(source, target, why))
     return moves

@@ -1,6 +1,8 @@
 """FastAPI app for the sync dashboard. Reads the DB the sync loop fills; actions share the sync lock.
 
 Routes live in read_routes (page state and status API), action_routes (anything that changes files) and romm_proxy (RomM images)."""
+import base64
+import secrets
 import threading
 from pathlib import Path
 
@@ -8,7 +10,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
@@ -50,6 +52,22 @@ def create_app(engine, conflicts: ConflictResolution) -> FastAPI:
             ctx.filesystem_cache.clear()
         response.headers["Link"] = LINK_HEADER
         return response
+
+    login = "Basic " + base64.b64encode(f"{ctx.cfg.WEBUI_USERNAME}:{ctx.cfg.WEBUI_PASSWORD}".encode()).decode()
+
+    def same(sent: str, expected: str) -> bool:
+        return secrets.compare_digest(sent.encode(), expected.encode())
+
+    @app.middleware("http")
+    async def require_login(request: Request, call_next) -> Response:
+        # browsers attach cached Basic credentials to another site's form POST; scripts send no Sec-Fetch-Site
+        if request.method != "GET" and request.headers.get("sec-fetch-site") == "cross-site":
+            return JSONResponse({"detail": "Cross-site request refused."}, 403)
+        sent = request.headers.get("authorization", "")
+        api_key = request.headers.get("x-api-key") or sent.removeprefix("Bearer ")
+        if ctx.cfg.webui_open or same(sent, login) or (ctx.cfg.WEBUI_API_KEY and same(api_key, ctx.cfg.WEBUI_API_KEY)):
+            return await call_next(request)
+        return JSONResponse({"detail": "Login required."}, 401, headers={"WWW-Authenticate": 'Basic realm="romm_sync"'})
 
     @app.exception_handler(StarletteHTTPException)
     async def point_unknown_paths_at_the_index(request: Request, error: StarletteHTTPException) -> Response:

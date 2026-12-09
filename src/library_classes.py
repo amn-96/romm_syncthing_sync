@@ -78,9 +78,8 @@ class RetroGameServer:
         except Exception as e:
             logger.error(f"Unexpected error while trying to read platform mapping file: {e}. Falling back to exact matching.")
             platform_map = {}
-        
-        finally:
-            return platform_map
+
+        return platform_map
 
     def get_romm_platform(self, local_platform_name: str) -> str | None:
         """Get the ROMM platform slug for a local platform folder name.
@@ -117,10 +116,12 @@ class RetroGameServer:
             'platform_display_name': str,
             'path_cover_small': str
         }
+        file_columns = ("id", "file_name", "category", "sha1_hash", "missing_from_fs")  # a ROM's file keys its snapshot channel
 
         def trim(item: dict) -> dict:
             """Strip all fields except essential ones, so full records are never held in memory."""
-            return {k: v for k, v in item.items() if k in library_columns}
+            return {k: v for k, v in item.items() if k in library_columns} | {
+                "files": [{column: file.get(column) for column in file_columns} for file in item.get("files", [])]}
 
         server = cls(library=[], platform_map=cls._load_platform_mapping())
         platform_ids = server._platform_ids(romm_user, local_platforms, unmatched_level) if local_platforms else None
@@ -413,7 +414,8 @@ class LibraryScanner:
         Patterns: game.state, game.state0, game.state.auto, game.ml1 (melonDS), their `.png` screenshots,
         and anything else is a save (.srm, .sav, ...).
         """
-        filename = file_path.name
+        # RomM names a state it got through a sync snapshot "game.state [timestamp].auto"
+        filename = LibraryScanner.WEBPLAYER_STAMP.sub("", file_path.stem) + file_path.suffix
         if state_screen_match := LibraryScanner.STATE_SCREEN.match(filename):
             return LibraryScanner._game_key(state_screen_match.group(1)), 'state_screen'
         if state_match := re.match(r'^(.+?)\.(?:state(?:\d+|\.auto)?|ml\d+)$', filename):

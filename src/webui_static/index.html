@@ -28,13 +28,13 @@
 
     <!-- the bar is the page header on desktop; on a phone it is fixed to the bottom -->
     <footer class="bottombar" id="bottombar">
-      <a class="bar-brand" id="bar-brand" href="#" title="romm_syncthing_sync" aria-label="romm_syncthing_sync, back to top"></a>
+      <a class="bar-brand" id="bar-brand" href="#" data-tip="romm_syncthing_sync" aria-label="romm_syncthing_sync, back to top"></a>
       <span class="bar-stats" id="bar-stats"></span>
       <a class="bar-issues" id="bar-issues" href="#needs-you"></a>
       <span class="bar-last" id="bar-last"></span>
       <span class="pill push-only" id="bar-push-only" hidden></span>
       <div class="bar-tools">
-      <a class="romm-link" id="bar-romm" target="_blank" rel="noopener" title="Open RomM" aria-label="Open RomM">
+      <a class="romm-link" id="bar-romm" target="_blank" rel="noopener" data-tip="Open RomM" aria-label="Open RomM">
         <span class="romm-icon"><img src="" alt="" />
         <!-- Tabler Icons "external-link" (MIT) -->
         <svg class="ext" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -43,7 +43,7 @@
       </a>
       <button class="theme-switch bar-theme" id="bar-theme" type="button" role="switch" aria-label="Dark mode" aria-checked="true"></button>
       <div id="bar-menu">
-        <button class="pill menu-toggle" id="menu-toggle" aria-label="Maintenance" title="Maintenance" aria-expanded="false"></button>
+        <button class="pill menu-toggle" id="menu-toggle" aria-label="Maintenance" data-tip="Maintenance" aria-expanded="false"></button>
       </div>
       </div>
     </footer>
@@ -67,6 +67,7 @@
   </div>
 
   <div class="menu-panel" id="menu-panel" hidden></div>
+  <button class="update-pop" id="update-pop" hidden></button>
   <div id="modal-root"></div>
   <div id="toast" class="toast"></div>
   <script src="app.js"></script>

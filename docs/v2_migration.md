@@ -8,7 +8,7 @@ RomM 5.x is required.
 
 - **Two-way by default.** If the sync folders are writable, the app now also writes into them: it downloads RomM-side changes and RomM-only saves. If you mount them read-only (`:ro`) or set `PUSH_ONLY=true`, it keeps pushing only, as in v1. See [Sync strategy](SYNC_STRATEGY.md) for how decisions are made.
 - **History database.** The app now keeps `romm_sync.db` in `/data`. It records what was pushed or pulled, which is how it tells which side changed. Mount `/data` on a persistent volume.
-- **Web UI** on port 8080. It has no login, so keep it on your LAN. See the [walkthrough](WEBUI.md).
+- **Web UI** on port 8080. Set `WEBUI_USERNAME`, `WEBUI_PASSWORD` and `WEBUI_API_KEY` to require a login. See the [walkthrough](WEBUI.md).
 - **Nothing is overwritten without a baseline.** Files that differ between the two sides and have no history yet (every existing install starts that way) are not touched. They show up as "Differs" in the web UI until you keep one side. Identical files just get a baseline. Copies replaced when you resolve a conflict are backed up under `/data/backups`.
 
 ## Compose file

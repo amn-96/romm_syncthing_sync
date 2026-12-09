@@ -1,14 +1,19 @@
 """Shared state of the web app, and the read views it builds from the DB the sync loop fills."""
+import re
 import time
 from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 
+import requests
 import yaml
+from loguru import logger
 
 from ..conflict_resolution import ConflictResolution
 from ..library_classes import LibraryScanner, RetroGameServer
+from ..request_errors import describe_request_error
 from ..store import KEY
+from ..snapshots import Plan, snapshot_extras
 from ..sync_orchestrator import SyncOrchestrator
 from ..syncthing_setup import library_structure
 from ..two_way_sync import file_md5, iso
@@ -16,6 +21,23 @@ from ..two_way_sync import file_md5, iso
 SYNC_VERSION = (Path(__file__).parent.parent.parent / "VERSION").read_text().strip()
 DEFAULT_MAP = Path(__file__).parent.parent.parent / "platform_mapping.yaml"
 FILESYSTEM_TTL_SECONDS = 5
+PUSH_ONLY = "Push-only mode is on, so the sync folders can't be changed."
+IMAGE = "amn-96/romm_syncthing_sync"  # ghcr.io image, and the GitHub repo its releases are on
+RELEASE_TAG = re.compile(r"\d+\.\d+\.\d+")
+# Notices of new features, shown atop Needs You until dismissed, with when each applies. Their text is in app.js.
+FEATURE_NOTICES = {"snapshots-2.7.0": lambda cfg: not cfg.ROMM_SNAPSHOTS_SET}
+
+
+def version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def latest_image_version() -> str:
+    """The newest X.Y.Z tag of the published image. Its X.Y and latest tags only alias one of these."""
+    token = requests.get("https://ghcr.io/token", params={"scope": f"repository:{IMAGE}:pull"}, timeout=10).json()["token"]
+    tags = requests.get(f"https://ghcr.io/v2/{IMAGE}/tags/list", params={"n": 1000}, headers={"Authorization": f"Bearer {token}"},
+                        timeout=10).json()["tags"]
+    return max(filter(RELEASE_TAG.fullmatch, tags), key=version_key)
 
 
 def screenshot_of(state_path: str) -> Path:
@@ -28,16 +50,13 @@ def listed(file_name: str) -> bool:
     return not file_name.lower().endswith(".png")
 
 
-def plural(count: int, word: str) -> str:
-    return f"{count} {word}{'' if count == 1 else 's'}"
-
-
 class WebContext:
     def __init__(self, engine, conflicts: ConflictResolution):
         self.engine, self.conflicts = engine, conflicts
         self.cfg, self.store, self.user = engine.cfg, engine.store, engine.user
         self.orchestrator = SyncOrchestrator(local_library=None, romm_server=None, engine=engine)
         self.filesystem_cache: dict = {}
+        self.romm_snapshots: dict[int, dict] = {}
 
     @cached_property
     def romm_user(self) -> dict:
@@ -57,6 +76,10 @@ class WebContext:
                                                            "FULL_PULL_INTERVAL_HOURS": cfg.FULL_PULL_INTERVAL_HOURS})
         return {"SYNC_MODE": cfg.SYNC_MODE, **timing, "FULL_INITIAL_SYNC": cfg.FULL_INITIAL_SYNC, "FORCE_PUSH_SYNC": cfg.FORCE_PUSH_SYNC,
                 "PUSH_ONLY": not self.engine.writable, "LOG_LEVEL": cfg.LOG_LEVEL, "LOG_DB_RETENTION_DAYS": cfg.LOG_DB_RETENTION_DAYS}
+
+    def feature_notices(self) -> list[str]:
+        dismissed = self.store.kv_get("dismissed_notices") or []
+        return [notice for notice, applies in FEATURE_NOTICES.items() if applies(self.cfg) and notice not in dismissed]
 
     def games(self) -> list[dict]:
         """Every tracked game with its files, in the `Game` schema's shape."""
@@ -79,7 +102,7 @@ class WebContext:
                 "local": row["local_path"] and {"modified_at": row["local_mtime"], "device": row["local_device"] or "Syncthing",
                                                 "size_bytes": row["local_size"], "hash": row["local_hash"]},
                 "romm": row["romm_file_id"] and {"id": row["romm_file_id"], "modified_at": row["romm_updated_at"], "device": "RomM",
-                                                 "size_bytes": row["romm_size"], "hash": row["romm_hash"]},
+                                                 "size_bytes": row["romm_size"], "hash": row["romm_hash"], "snapshot_id": row["romm_snapshot_id"]},
                 # what each side held at the last sync, so the UI can mark which side changed since (mtimes can't be trusted)
                 "baseline": row["status"] == "conflict" and (b := self.store.baseline(*(row[c] for c in KEY))) and
                             {"local_hash": b["local_hash"], "romm_hash": b["romm_hash"]}})
@@ -136,6 +159,31 @@ class WebContext:
                      "copies": [{"path": p, "folder": Path(p).parent.name, "modified_at": iso(Path(p).stat().st_mtime),
                                  "size_bytes": Path(p).stat().st_size} for p in d["paths"]]} for d in duplicates]
 
+    def snapshot_conflicts(self) -> list[dict]:
+        """Each game whose snapshot channel moved in RomM, with what the sync folder and RomM's current snapshot hold."""
+        snapshots = self.engine.snapshots
+        conflicts = []
+        for rom_id, (game, conflict_id) in snapshots.conflicts().items():
+            saves, states = snapshots.local_files(game)
+            romm = self.romm_snapshot(conflict_id)
+            extra = [path.name for path in snapshot_extras(Plan(saves[0] if saves else None, states), romm["held"])] if romm else []
+            conflicts.append({"rom_id": rom_id, "sync_folder": {"saves": len(saves), "states": sum(map(len, states.values()))},
+                              "romm": romm and {k: v for k, v in romm.items() if k != "held"}, "extra": extra})
+        return conflicts
+
+    def romm_snapshot(self, snapshot_id: int) -> dict | None:
+        """What RomM's snapshot holds, or None while RomM can't be reached. A snapshot never changes, so one read is kept."""
+        if snapshot_id not in self.romm_snapshots:
+            try:
+                snapshot = self.user.get_snapshot(snapshot_id)
+            except requests.RequestException as error:
+                logger.debug(f"Could not read snapshot {snapshot_id}: {describe_request_error(error, 'RomM', self.user.url)}")
+                return None
+            self.romm_snapshots[snapshot_id] = {"created_at": snapshot["created_at"], "saves": int(snapshot["save"] is not None),
+                                                "states": sum(map(len, snapshot["states"].values())),
+                                                "held": {"save": snapshot["save"] is not None, "states": {core: list(slots) for core, slots in snapshot["states"].items()}}}
+        return self.romm_snapshots[snapshot_id]
+
     def orphans(self) -> list[dict]:
         """Files whose game left RomM, minus those the user cleared."""
         dismissed = {tuple(key) for key in self.store.kv_get("dismissed_orphans") or []}
@@ -152,7 +200,7 @@ class WebContext:
             backups = self.conflicts.backups()
             roots = {kind: self.cfg.sync_dir_for(kind) for kind in ("save", "state")}
             cache.update(at=time.monotonic(), syncthing_conflicts=self.syncthing_conflicts(),
-                         duplicates=self.library_duplicates(),
+                         duplicates=self.library_duplicates(), snapshot_conflicts=self.snapshot_conflicts(),
                          library_structure=library_structure(roots) if self.cfg.SYNCTHING_CONFIGURATOR else [],
                          backups={"count": len(backups), "size_bytes": sum(path.stat().st_size for path in backups),
                                   "retention_days": self.cfg.LOG_DB_RETENTION_DAYS})

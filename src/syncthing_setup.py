@@ -21,6 +21,8 @@ Shares are made on the central instance; a device whose own Syncthing URL and AP
 Syncthing sees the sync folders under its own bind mounts, so its roots are asked for separately from this app's mount points."""
 import os
 import re
+import shutil
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -30,6 +32,7 @@ from .config import IGNORED_EXTENSIONS
 from .cores import MINUI_PAKS, MINUI_TAGS, RETROARCH_FOLDERS, normalize_core
 from .library_classes import LibraryScanner
 from .syncthing import vote_root
+from .text import plural
 
 KINDS = ("save", "state")
 PROFILES = {
@@ -48,6 +51,7 @@ PROFILES = {
               "base": {"save": "/mnt/SDCARD/Saves", "state": "/mnt/SDCARD/.userdata/shared"}},
 }
 RECOMMENDED_LAYOUT = {"save": "platform", "state": "core"}
+SERVER_ONLY = "server-only"  # an assignment with no device: its shares are created on the central Syncthing for devices added later
 # Cores muOS ships per platform (the non-"extra" ones in its core.json, default first), as Pickles names the save folder.
 # Keys are platform map names.
 PICKLES_CORES = {
@@ -103,6 +107,41 @@ ESDE_FOLDERS = tuple("""
     xbox360 zmachine zx81 zxspectrum
 """.split())
 FOLDER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+
+
+# Syncthing may run elsewhere (another container, the host) and see the sync roots under other paths. Each root holds a
+# hidden anchor folder named for this install, and the setup finds the roots by walking Syncthing's own directory
+# listing (/rest/system/browse, which lists folders only) until it meets the anchors.
+ANCHOR = ".romm-sync-"
+ANCHOR_README = """This folder marks a romm_sync sync root. The Syncthing setup in romm_sync's web UI looks for it to learn
+where Syncthing sees this folder. It is safe to leave here; deleting it only means the setup asks for the path.
+"""
+SKIP_DIRS = {"proc", "sys", "dev", "run", "usr", "lib", "lib32", "lib64", "libx32", "bin", "sbin", "etc", "boot", "snap", "lost+found"}
+SEARCH_DEPTH = 6
+SEARCH_BUDGET = 1500  # browse calls; each lists one folder
+
+
+def lan_host(connection: dict) -> str:
+    """The host a device connects from, when it is connected directly (a relayed address is the relay's)."""
+    if not connection.get("connected") or "relay" in connection.get("type", ""):
+        return ""
+    return connection["address"].rsplit(":", 1)[0].strip("[]")
+
+
+def place_anchors(local_roots: dict[str, Path | None], anchor_id: str) -> dict[str, str]:
+    """Make sure each root holds its anchor folder; anchors of an earlier install id are replaced. Returns {kind: anchor name}."""
+    names = {}
+    for kind, root in local_roots.items():
+        if not root:
+            continue
+        name = f"{ANCHOR}{anchor_id}-{kind}"
+        for old in root.glob(f"{ANCHOR}*-{kind}"):
+            if old.name != name:
+                shutil.rmtree(old)
+        (root / name).mkdir(exist_ok=True)
+        (root / name / "README").write_text(ANCHOR_README)
+        names[kind] = name
+    return names
 
 
 def init_library(roots: list[Path], platforms: list[str]) -> list[str]:
@@ -185,8 +224,7 @@ def core_folders(platform_dir: Path) -> list[str]:
     return [] if sync_files(platform_dir) else sorted_cores(platform_dir)
 
 
-SINGLE_FOLDER_NOTE = ("Saves and states are configured in one folder. Automated sync configs will only work for direct exports "
-                      "and states cannot be identified by core.")
+SINGLE_FOLDER_NOTE = "Saves and states share one folder, so only 1:1 sync works and states can't be matched to a core."
 
 
 def library_layout(local_roots: dict[str, Path | None], known: set[str] | None = None) -> dict[str, str]:
@@ -214,11 +252,11 @@ def library_structure(local_roots: dict[str, Path | None]) -> list[dict]:
             loose, cores = sync_files(root / platform), sorted_cores(root / platform)
             fix = {"fix": bool(loose and cores), "cores": cores}
             if kind == "save" and loose and any(sync_files(root / platform / c) for c in cores):
-                note = "Save files are presented sorted both by platform alone and per-core. They will be synced as \"by platform\" only."
+                note = "Saves are filed both loose and in core folders. Only the loose ones sync."
             elif kind == "state" and loose and cores:
-                note = "Some states are not sorted by core. All non-1:1 automatic sync configs will only send states sorted by core."
+                note = "Some states aren't filed by core. Only the ones in core folders are sent to per-core devices."
             elif kind == "state" and loose:
-                note = "States are not sorted by core. They can only be sent as 1:1 sync configs."
+                note = "States aren't filed by core, so devices that need per-core folders can't receive them."
             else:
                 continue
             notes.append({"kind": kind, "platform": platform, "note": note, **fix})
@@ -324,10 +362,16 @@ class Unit:
     unconfirmed: list[str] = field(default_factory=list)  # device ids whose folder name is a guess
 
 
+def ungrouped(folder: dict, group: str) -> bool:
+    """Whether `folder` should be put in `group`: no group is wanted when it is empty, and Syncthing before 2.1 has no folder groups
+    and sends no `group` key, so only an empty one can be set."""
+    return bool(group) and folder.get("group") == ""
+
+
 class SyncthingSetup:
     def __init__(self, url: str, api_key: str, timeout: int = 10):
         if not url or not api_key:
-            raise ValueError("Syncthing URL and API key are both needed")
+            raise ValueError("Enter both a Syncthing URL and an API key.")
         self.url, self.headers, self.timeout = url.rstrip("/"), {"X-API-Key": api_key}, timeout
 
     def _call(self, method: str, endpoint: str, **kwargs):
@@ -335,9 +379,29 @@ class SyncthingSetup:
         response.raise_for_status()
         return response.json() if response.content else None
 
+    def locate_roots(self, anchors: dict[str, str], starts: list[str]) -> dict[str, str]:
+        """{kind: the folder holding that kind's anchor, as Syncthing sees it}. Searches breadth-first from `starts`, then from /."""
+        kinds = {name: kind for kind, name in anchors.items()}
+        found, seen, calls = {}, set(), 0
+        queue = deque([(start.rstrip("/") or "/", 0) for start in starts if start] + [("/", 0)])
+        while queue and len(found) < len(anchors) and calls < SEARCH_BUDGET:
+            folder, depth = queue.popleft()
+            if folder in seen:
+                continue
+            seen.add(folder)
+            calls += 1
+            for child in self._call("GET", "/rest/system/browse", params={"current": f"{folder.rstrip('/')}/"}) or []:
+                name = PurePosixPath(child.rstrip("/")).name
+                if name in kinds:
+                    found.setdefault(kinds[name], folder)
+                elif depth < SEARCH_DEPTH and name not in SKIP_DIRS and not name.startswith("."):
+                    queue.append((child.rstrip("/"), depth + 1))
+        return found
+
     def snapshot(self) -> dict:
         my_id = self._call("GET", "/rest/system/status")["myID"]
-        return {"my_id": my_id, "devices": self._call("GET", "/rest/config/devices"), "folders": self._call("GET", "/rest/config/folders")}
+        return {"my_id": my_id, "devices": self._call("GET", "/rest/config/devices"), "folders": self._call("GET", "/rest/config/folders"),
+                "connections": self._call("GET", "/rest/system/connections")["connections"]}
 
     @staticmethod
     def info(snap: dict, local_roots: dict[str, Path | None], known: set[str] | None = None, platform_map: dict | None = None) -> dict:
@@ -357,7 +421,8 @@ class SyncthingSetup:
             ranked = vote_root(paths, set(plats))
             fallback = next((str(r) for r in ranked if str(r) not in guesses.values() and any(p.parent == r for p in paths if p.name in plats)), "")
             guesses[kind] = host if host and any(p.is_relative_to(host) for p in paths) else fallback
-        devices = [{"id": d["deviceID"], "name": d["name"], "shares": [f["label"] for f in folders if d["name"] in f["devices"]]}
+        devices = [{"id": d["deviceID"], "name": d["name"], "shares": [f["label"] for f in folders if d["name"] in f["devices"]],
+                    "lan_host": lan_host(snap["connections"].get(d["deviceID"], {}))}
                    for d in snap["devices"] if d["deviceID"] != snap["my_id"]]
         single = local_roots["save"] == local_roots["state"]
         return {"my_id": snap["my_id"], "devices": devices, "folders": folders, "platforms": platforms, "root_guess": guesses,
@@ -407,7 +472,7 @@ class SyncthingSetup:
                 chosen = a.get("platforms")
                 plats = [p for p in subdirs(root, known) if chosen is None or p in chosen] if root else []
                 entries = [((), 0, "")] if scope == "tree" else []  # (parts, slot, core)
-                device_name = names.get(device, device[:7])
+                device_name = "Server only" if device == SERVER_ONLY else names.get(device, device[:7])
                 for p in plats if scope != "tree" else []:
                     loose, cores_here = bool(sync_files(root / p)), sorted_cores(root / p)
                     empty = not loose and not cores_here
@@ -448,7 +513,7 @@ class SyncthingSetup:
                 used.add(existing["id"])
                 have = {d["deviceID"] for d in existing["devices"]}
                 unit.folder_id, unit.label = existing["id"], existing["label"]
-                unit.add_devices = [d for d in unit.devices if d not in have]
+                unit.add_devices = [d for d in unit.devices if d not in have and d != SERVER_ONLY]
                 unit.action = "share" if unit.add_devices else "ok"
             else:
                 # an extra share of the same folder is named for the core it feeds (GBA_MGBA_SAVES), not numbered
@@ -456,10 +521,8 @@ class SyncthingSetup:
                 unit.folder_id, unit.label, unit.add_devices = folder_id(unit.kind, parts), folder_label(unit.kind, parts), list(unit.devices)
                 while unit.folder_id in existing_ids:  # taken by a share of another path; creating over it would move that share
                     unit.folder_id += "-2"
-            if unit.slot:
-                unit.note = "Shared again: the device keeps one folder per core"
-            elif len(unit.parts) > 1 and normalize_core(unit.parts[1]) != unit.core:
-                unit.note = f"Saves from {unit.parts[1]}, fed to a core without its own folder"
+            if not unit.slot and len(unit.parts) > 1 and normalize_core(unit.parts[1]) != unit.core:
+                unit.note = f"Saves from {unit.parts[1]}, shared into a core folder it doesn't have."
         planned = {u.folder_id for u in units}
         local_plats = {kind: set(subdirs(root, known)) if root else set() for kind, root in local_roots.items()}
         unmatched = []
@@ -479,8 +542,9 @@ class SyncthingSetup:
         return units, unmatched + no_core
 
     @staticmethod
-    def conflicts(snap: dict, units: list[Unit]) -> list[dict]:
+    def conflicts(snap: dict, units: list[Unit], profiles: dict[str, str]) -> list[dict]:
         """Existing shares a device would keep that sit above or below one of its planned shares, so it would get the same files twice.
+        On a muOS Pickles device a share above its planned ones is RetroArch's 1:1 share, which lands in RetroArch's own folders.
 
         The fix is to take the device off that share. Removing a device from a Syncthing folder deletes no files."""
         names = {d["deviceID"]: d["name"] for d in snap["devices"]}
@@ -491,15 +555,16 @@ class SyncthingSetup:
                 mine = [u for u in units if device in u.devices]
                 if any(u.folder_id == folder["id"] for u in mine):
                     continue
+                beside = profiles.get(device) == "muos"
                 hits = [u.label for u in mine if PurePosixPath(u.path) != path
-                        and (PurePosixPath(u.path).is_relative_to(path) or path.is_relative_to(u.path))]
+                        and ((PurePosixPath(u.path).is_relative_to(path) and not beside) or path.is_relative_to(u.path))]
                 if hits:
                     found[(device, folder["id"])] = {"device": device, "device_name": names.get(device, device[:7]), "folder_id": folder["id"],
                                                      "label": folder["label"], "path": folder["path"], "overlaps": hits}
         return list(found.values())
 
     def accept(self, units: list[Unit], server_id: str, device_id: str, profile: dict, name: str,
-               server_paths: dict[str, str], versioning: bool) -> tuple[list[str], list[str]]:
+               server_paths: dict[str, str], versioning: bool, group: str) -> tuple[list[str], list[str]]:
         """On the device's own Syncthing: add each planned share under its folder id at the planned path, which is what accepting
         it by hand does. Syncthing pairs it with the server's offer whenever the two connect, so this can run before the offer arrives.
         A share the device already has, by id or by path, is left alone; `server_paths` (folder id -> server path) explains what holds a path.
@@ -515,34 +580,37 @@ class SyncthingSetup:
             if unit.folder_id in have_ids:
                 if versioning and versioned(have_ids[unit.folder_id], DEVICE_VERSIONING) is DEVICE_VERSIONING:
                     self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json={"versioning": DEVICE_VERSIONING})
-                    done.append(f"{name}: turned on file versioning for {unit.label}")
+                    done.append(f"Turned on file versioning for {unit.label} on {name}.")
+                if ungrouped(have_ids[unit.folder_id], group):
+                    self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json={"group": group})
+                    done.append(f"Added {unit.label} to folder group {group} on {name}.")
                 continue
             if not bases.get(unit.kind):
-                skipped.append(f"{name}: skipped {unit.label}, this firmware has no known {unit.kind}s folder")
+                skipped.append(f"{name}: skipped {unit.label}. No {unit.kind}s folder is known for this device.")
                 continue
             if device_id in unit.unconfirmed:
-                skipped.append(f"{name}: skipped {unit.label}, its folder name on this firmware is unknown")
+                skipped.append(f"{name}: skipped {unit.label}. Its folder name on this device is unknown.")
                 continue
             path = str(PurePosixPath(bases[unit.kind], unit.targets[device_id]))
             if path in have_paths:  # planned paths are already in storage_path spelling
                 held = have_paths[path]
                 if held["id"] in server_paths:
-                    where, sides = f"which syncs with {server_paths[held['id']]} on the server", "on both sides"
+                    where, sides = f"syncs with {server_paths[held['id']]} on the server", "on both sides"
                 else:
-                    where, sides = "which is not shared from this server", "on the device"
-                skipped.append(f"{name}: {path} is currently shared via {held['label']}, {where}. Server source is expected to be {unit.path}. "
-                               f"Remove {held['label']} {sides} to allow server control.")
+                    where, sides = "isn't shared from this server", "on the device"
+                skipped.append(f"{name}: {path} is already shared as {held['label']}, which {where}. "
+                               f"Remove {held['label']} {sides} so the server can manage it.")
                 continue
             defaults = defaults or self._call("GET", "/rest/config/defaults/folder")
             devices = [{"deviceID": d} for d in dict.fromkeys([snap["my_id"], server_id])]
             self._call("POST", "/rest/config/folders", json={**defaults, "id": unit.folder_id, "label": unit.label, "path": path,
-                                                             "type": "sendreceive", "devices": devices, "paused": bool(ignore),
+                                                             "type": "sendreceive", "devices": devices, "paused": bool(ignore), "group": group,
                                                              **({"versioning": versioned(defaults, DEVICE_VERSIONING)} if versioning else {})})
             if ignore:
                 self._call("POST", "/rest/db/ignores", params={"folder": unit.folder_id}, json={"ignore": ignore})
                 self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json={"paused": False})
             have_paths[path] = {"id": unit.folder_id, "label": unit.label}
-            done.append(f"{name}: accepted {unit.label} at {path}")
+            done.append(f"Accepted {unit.label} at {path} on {name}.")
         return done, skipped
 
     def remove(self, removals: list[dict]) -> list[str]:
@@ -552,11 +620,12 @@ class SyncthingSetup:
             current = self._call("GET", f"/rest/config/folders/{r['folder_id']}")
             devices = [d for d in current["devices"] if d["deviceID"] != r["device"]]
             self._call("PATCH", f"/rest/config/folders/{r['folder_id']}", json={"devices": devices})
-            done.append(f"removed {r['device_name']} from {r['label']}")
+            done.append(f"Removed {r['device_name']} from {r['label']}.")
         return done
 
-    def apply(self, units: list[Unit], my_id: str, local_roots: dict[str, Path | None]) -> list[str]:
+    def apply(self, units: list[Unit], my_id: str, local_roots: dict[str, Path | None], group: str) -> list[str]:
         """Create missing folders and add devices to existing ones, and turn on versioning where a planned folder has none.
+        Every planned folder goes in folder `group` unless it already has one.
         A server folder marked `create` is made just before its share, and removed again if Syncthing refuses the share.
         Never removes a device or a share."""
         done = []
@@ -564,9 +633,9 @@ class SyncthingSetup:
         for unit in units:
             if unit.action == "create":
                 defaults = defaults or self._call("GET", "/rest/config/defaults/folder")
-                devices = [{"deviceID": d} for d in dict.fromkeys([my_id, *unit.devices])]
+                devices = [{"deviceID": d} for d in dict.fromkeys([my_id, *unit.devices]) if d != SERVER_ONLY]
                 folder = {**defaults, "id": unit.folder_id, "label": unit.label, "path": unit.path, "type": "sendreceive", "devices": devices,
-                          "versioning": versioned(defaults)}
+                          "versioning": versioned(defaults), "group": group}
                 local = local_roots[unit.kind].joinpath(*unit.parts) if unit.create else None
                 if local:
                     local.mkdir(parents=True, exist_ok=True)
@@ -576,16 +645,21 @@ class SyncthingSetup:
                     if local and not any(local.iterdir()):
                         local.rmdir()
                     raise
-                done.append(f"created {unit.label} ({unit.path})")
+                if not unit.parts:  # a whole-root share would otherwise hand the anchor folders to devices
+                    self._call("POST", "/rest/db/ignores", params={"folder": unit.folder_id}, json={"ignore": [f"/{ANCHOR}*"]})
+                done.append(f"Created {unit.label} ({unit.path}).")
                 continue
             current = self._call("GET", f"/rest/config/folders/{unit.folder_id}")
             change = {}
             if unit.action == "share":
                 change["devices"] = current["devices"] + [{"deviceID": d} for d in unit.add_devices]
-                done.append(f"shared {unit.label} with {len(unit.add_devices)} more device(s)")
+                done.append(f"Shared {unit.label} with {plural(len(unit.add_devices), 'more device')}.")
             if versioned(current) is VERSIONING:
                 change["versioning"] = VERSIONING
-                done.append(f"turned on file versioning for {unit.label}")
+                done.append(f"Turned on file versioning for {unit.label}.")
+            if ungrouped(current, group):
+                change["group"] = group
+                done.append(f"Added {unit.label} to folder group {group}.")
             if change:
                 self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json=change)
         return done

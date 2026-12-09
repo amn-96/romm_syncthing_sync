@@ -17,10 +17,10 @@ if TYPE_CHECKING:
 KEY = ("rom_id", "kind", "file_name", "emulator")
 LIBRARY_COLUMNS = (*KEY, "platform_slug", "platform_name", "platform_id", "local_platform", "game_name", "cover_path",
                    "local_path", "note", "local_hash", "local_mtime", "local_size", "local_device",
-                   "romm_file_id", "romm_hash", "romm_updated_at", "romm_size", "status")
+                   "romm_file_id", "romm_hash", "romm_updated_at", "romm_size", "romm_snapshot_id", "status")
 EVENT_COLUMNS = (*KEY, "action", "local_hash", "local_mtime", "romm_id", "romm_hash", "romm_updated_at", "device", "backup_path", "success", "error")
 
-INTEGER_COLUMNS = {"rom_id", "platform_id", "local_size", "romm_file_id", "romm_size"}
+INTEGER_COLUMNS = {"rom_id", "platform_id", "local_size", "romm_file_id", "romm_size", "romm_snapshot_id"}
 BASELINE_ACTIONS = "'push', 'pull', 'match', 'resolve_local', 'resolve_romm'"
 UPSERT_LIBRARY_ROW = f"INSERT OR REPLACE INTO library ({', '.join(LIBRARY_COLUMNS)}) VALUES ({', '.join('?' * len(LIBRARY_COLUMNS))})"
 
@@ -39,6 +39,8 @@ CREATE INDEX IF NOT EXISTS sync_events_key ON sync_events (rom_id, kind, file_na
 CREATE TABLE IF NOT EXISTS sync_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT,
                                       trigger TEXT, checked INTEGER, errors INTEGER);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS channels (rom_id INTEGER PRIMARY KEY, rom_file_id INTEGER, channel_id TEXT NOT NULL, snapshot_id INTEGER,
+                                     digest TEXT, cores TEXT NOT NULL DEFAULT '[]', conflict_id INTEGER, save_name TEXT);
 """
 
 
@@ -53,6 +55,11 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()  # one connection is shared by the sync thread and the web threads
         self._db.executescript(SCHEMA)
+        existing = {column["name"] for column in self._db.execute("PRAGMA table_info(library)")}
+        for column in (c for c in LIBRARY_COLUMNS if c not in existing):  # a database from an older version
+            self._db.execute(f"ALTER TABLE library ADD COLUMN {column} {'INTEGER' if column in INTEGER_COLUMNS else 'TEXT'}")
+        if "save_name" not in {column["name"] for column in self._db.execute("PRAGMA table_info(channels)")}:
+            self._db.execute("ALTER TABLE channels ADD COLUMN save_name TEXT")
 
     def _query(self, sql: str, params: tuple = ()) -> list[dict]:
         with self._lock:
@@ -160,6 +167,34 @@ class Store:
     def kv_set(self, key: str, value) -> None:
         self._write("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)", (key, json.dumps(value)))
 
+    def channel(self, rom_id: int) -> dict | None:
+        """Our last snapshot push to the game's own channel."""
+        rows = self._query("SELECT * FROM channels WHERE rom_id=?", (rom_id,))
+        return {**rows[0], "cores": json.loads(rows[0]["cores"])} if rows else None
+
+    def save_channel(self, rom_id: int, rom_file_id: int | None, channel_id: str, snapshot_id: int | None, digest: str | None,
+                     cores: list[str], conflict_id: int | None = None, save_name: str | None = None) -> None:
+        """`save_name` is the sync-folder save the snapshot holds, which tells it apart once the game has more than one."""
+        self._write("INSERT OR REPLACE INTO channels (rom_id, rom_file_id, channel_id, snapshot_id, digest, cores, conflict_id, save_name) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (rom_id, rom_file_id, channel_id, snapshot_id, digest, json.dumps(cores), conflict_id, save_name))
+
+    def set_channel_save(self, rom_id: int, save_name: str | None) -> None:
+        self._write("UPDATE channels SET save_name=? WHERE rom_id=?", (save_name, rom_id))
+
+    def snapshot_conflicts(self) -> dict[int, int]:
+        """rom_id -> id of the RomM snapshot that conflicts, for every game whose channel moved."""
+        return {row["rom_id"]: row["conflict_id"] for row in self._query("SELECT rom_id, conflict_id FROM channels WHERE conflict_id IS NOT NULL")}
+
+    def retire_channel(self, rom_id: int) -> None:
+        """Forget the game's channel, but remember its id: the rows its snapshots left in RomM stay ours."""
+        row = self.channel(rom_id)
+        self.kv_set("retired_channels", [*(self.kv_get("retired_channels") or []), row["channel_id"]])
+        self._write("DELETE FROM channels WHERE rom_id=?", (rom_id,))
+
+    def channel_ids(self) -> set[str]:
+        return {row["channel_id"] for row in self._query("SELECT channel_id FROM channels")} | set(self.kv_get("retired_channels") or [])
+
     def snapshot(self, sync: "TwoWaySync", games: list[Game], romm_library: list[dict], partial: bool) -> None:
         """Rewrite the `library` table (only these games' rows when partial), log new conflicts and refresh the orphan list."""
         romm_games = {game["id"]: game for game in romm_library}
@@ -217,14 +252,14 @@ def build_row(sync: "TwoWaySync", game: Game, romm_game: dict, kind: str, local:
            "platform_slug": game.romm_platform, "platform_name": romm_game["platform_display_name"], "platform_id": game.romm_platform_id,
            "local_platform": game.platform, "game_name": romm_game["name"], "cover_path": romm_game.get("path_cover_small"),
            "local_path": None, "note": None, "local_hash": None, "local_mtime": None, "local_size": None, "local_device": None,
-           "romm_file_id": None, "romm_hash": None, "romm_updated_at": None, "romm_size": None, "status": "synced"}
+           "romm_file_id": None, "romm_hash": None, "romm_updated_at": None, "romm_size": None, "romm_snapshot_id": None, "status": "synced"}
     if local:
         stat = local.path.stat()
         row |= {"local_path": str(local.path), "local_hash": file_md5(local.path), "local_mtime": iso(stat.st_mtime),
                 "local_size": stat.st_size, "local_device": sync.resolver.modified_by(local.path) if sync.resolver else None}
     if romm:
         row |= {"romm_file_id": romm.id, "romm_hash": sync.romm_hash(game.romm_id, kind, romm),
-                "romm_updated_at": romm.modified_at.isoformat(), "romm_size": romm.size}
+                "romm_updated_at": romm.modified_at.isoformat(), "romm_size": romm.size, "romm_snapshot_id": romm.snapshot_id}
     if local and romm and (verdict := sync.verdict(game.romm_id, kind, local, romm)) in ("conflict", "differs"):
         row["status"] = verdict
     if romm and not local and sync.writable:
