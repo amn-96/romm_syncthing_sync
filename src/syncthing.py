@@ -23,6 +23,8 @@ class SyncthingResolver:
     def __init__(self, url: str, api_key: str, sync_dirs: list[Path]):
         self._url = url
         self._headers = {"X-API-Key": api_key}
+        # One kept-alive connection: a fresh one per call re-resolves DNS, and a full sync's burst of lookups gets rate-limited.
+        self._session = requests.Session()
         self.folders = [{**folder, "path": PurePosixPath(folder["path"])} for folder in self._get("/rest/config/folders")]
         self.device_names = {device["deviceID"][:7]: device["name"] for device in self._get("/rest/config/devices")}
         self.my_id = self._get("/rest/system/status")["myID"][:7]
@@ -33,7 +35,7 @@ class SyncthingResolver:
         logger.info(f"Syncthing root candidates: {[(str(k), [str(c) for c in v[:3]]) for k, v in self._candidates.items()]}")
 
     def _get(self, endpoint: str, **params) -> dict | list:
-        response = requests.get(f"{self._url}{endpoint}", headers=self._headers, params=params, timeout=10)
+        response = self._session.get(f"{self._url}{endpoint}", headers=self._headers, params=params, timeout=10)
         response.raise_for_status()
         return response.json()
 
@@ -41,7 +43,11 @@ class SyncthingResolver:
         """Device name that last changed the file, or "Syncthing" when it can't be told."""
         cache_key = (file_path, file_path.stat().st_mtime_ns)
         if cache_key not in self._cache:
-            self._cache[cache_key] = self._lookup(file_path)
+            try:
+                self._cache[cache_key] = self._lookup(file_path)
+            except requests.RequestException as error:
+                logger.warning(f"Syncthing lookup failed for {file_path.name}: {error}")
+                return "Syncthing"
         return self._cache[cache_key]
 
     def _lookup(self, file_path: Path) -> str:
@@ -61,8 +67,8 @@ class SyncthingResolver:
         """(folder, modifiedBy) for each covering folder whose database knows the file."""
         answers = []
         for folder in covering_folders(self.folders, st_path):
-            response = requests.get(f"{self._url}/rest/db/file", headers=self._headers, timeout=10,
-                                    params={"folder": folder["id"], "file": str(st_path.relative_to(folder["path"]))})
+            response = self._session.get(f"{self._url}/rest/db/file", headers=self._headers, timeout=10,
+                                         params={"folder": folder["id"], "file": str(st_path.relative_to(folder["path"]))})
             if response.ok:
                 answers.append((folder, response.json()["global"]["modifiedBy"]))
         return answers

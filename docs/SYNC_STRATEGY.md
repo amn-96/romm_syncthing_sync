@@ -14,7 +14,7 @@ Terms:
 
 The baseline is the last content of a file that both sides were known to agree on. It is set when:
 
-- a local file is pushed to RomM, or a RomM file is pulled into the sync folder;
+- a local file is pushed to RomM (on its own or in a snapshot, section 8), or a RomM file is pulled into the sync folder;
 - both sides are found byte-identical (a `match`);
 - you resolve a conflict in the web UI by choosing a side.
 
@@ -78,8 +78,8 @@ Each push, pull, match, resolution and failed transfer is recorded in the histor
 
 | Event | Meaning | Sets baseline |
 |---|---|---|
-| `push` | Local file uploaded to RomM | yes |
-| `pull` | RomM file written to the sync folder | yes |
+| `push` | Local file uploaded to RomM, on its own or in a snapshot | yes |
+| `pull` | RomM file written to the sync folder, including by Keep RomM's on a snapshot conflict | yes |
 | `match` | Both sides found identical with no baseline | yes |
 | `resolve_local` / `resolve_romm` | You picked a side in the web UI | yes |
 | `conflict` | A file newly became a conflict | no |
@@ -144,6 +144,8 @@ Discarded copies go to `DATA_DIR/backups`, outside the sync folders so Syncthing
 | One match | The game syncs |
 | Several matches (for example `Foo.zip` and `Foo.nes`) | Not synced until the duplicate is removed in RomM; listed as **Not synced: N RomM matches** |
 
+**Emulator on RomM rows.** RomM stores an optional emulator (core) on saves as well as states. This app sets it from the folder a file sits in: a core folder gives its core, a flat file gives none. With the recommended layout, saves are therefore pushed with no emulator. Other RomM clients set their own: Grout tags saves with the MinUI pak (`GBA`, `SFC`), and RomM's web player with its core.
+
 **Which RomM row a file pairs with:**
 
 | File | Pairs with |
@@ -156,7 +158,7 @@ States are tracked by file name, so `Game.state` and `Game.state1` are separate.
 
 **Core folders.** A subfolder of a platform folder is a core folder if its name resolves to a core id: a core known to RomM's web player (EmulatorJS), a built-in RetroArch folder name such as `Beetle PCE Fast` (aliases are in `src/cores.py`), or one you add under `cores:` in `platform_mapping.yaml`. Case and punctuation are ignored (`mGBA` is `mgba`). The folder name becomes the save's emulator in RomM. Other subfolders are skipped with a warning, and dot-folders (`.stversions`, `.stfolder`) silently.
 
-Recommended: saves flat per platform, states in core folders (states only load in the core that wrote them). A RomM save that arrives with an emulator and no matching core folder waits under Needs you, where **Add to Local** puts it flat or in a core folder.
+Recommended: saves flat per platform, states in core folders (states only load in the core that wrote them). A RomM save that arrives with an emulator and no matching core folder waits under Needs you, where **Add to Local** puts it flat or in a core folder. The exception is the first fill of an empty library from the setup wizard: there every RomM file goes where the picked layout puts it, and core folders are created as needed. A file with no emulator always lands flat.
 
 ## 5. Files that exist only in RomM
 
@@ -189,6 +191,24 @@ Pushing a state also uploads its `.state.png` screenshot if present. A change to
 
 A full sync pulls first so RomM-only files join the library before the push pass. One sync or UI action runs at a time; the rest wait. Syncthing's temp and conflict files, hidden files and files outside a platform or core folder are ignored. When romm_sync writes a file itself, the resulting file event is ignored, so a pull does not trigger a push.
 
+## 8. Snapshots
+
+With `ROMM_SNAPSHOTS=true` and RomM 5.5 or later, romm_sync pushes each game's save and every core's state slots to RomM together, as one snapshot. Snapshots go to a RomM channel of their own, named by `ROMM_SYNC_CHANNEL_NAME` ("RomM-Syncthing-Sync" by default), that only romm_sync writes to, so Grout's and the web player's saves never mix in.
+
+Left unset, `ROMM_SNAPSHOTS` is off for a new install. An install whose games already have snapshot channels (builds of main turned snapshots on by default before any release did) keeps them on and says so in the log.
+
+- **When.** Every sync pass that changed a game's save or states pushes a new snapshot.
+- **Moving over.** There is no separate migration. The first sync with snapshots on gives every game that can have one a channel and a first snapshot of its current files, even games you haven't played since. Nothing in the sync folders changes. The per-file saves and states already in RomM stay there; romm_sync hides them and stops updating them, so in RomM they show the content of the last file-by-file push. In the web UI a stack icon (tooltip "RomM Snapshot") marks the files a snapshot holds.
+- **History.** RomM keeps the last few per game (`SNAPSHOT_RETENTION` in RomM, 10 by default) and prunes the oldest. To browse or restore one, open the game in RomM and its channel. Syncthing, not RomM, moves files between devices.
+- **RomM's side.** Once a game has a snapshot, its latest snapshot is RomM's copy of every file it covers: the web UI shows the snapshot's time and hash, the history logs each file a snapshot push changed as a `push`, and that sets its baseline. The per-file RomM rows the snapshot replaced are hidden and never pulled, since they stopped changing at the last file-by-file push.
+- **Layout.** Snapshots cover the whole game only with the [recommended layout](CONFIGURATION_GUIDE.md#sorting-by-core-and-content-directory): saves flat per platform, states in per-core folders. States kept directly in a platform folder, copies a RomM client saved under a timestamped name (`Game [2025-08-08 00-06-20-864].state`), and every file of a game with more than one save file still sync file by file.
+- **A second save file.** A game already on snapshots that gains another save file (often a second emulator saving `.sav` beside `.srm`) never goes back to file-by-file sync, which would pull the stale per-file copies. The snapshot keeps the save it held, the new one syncs file by file, and the game shows up in Needs you to keep one or both. If romm_sync has no record of which save the snapshot holds, the game doesn't sync until you keep one. If RomM stops reporting snapshot support (a downgrade below 5.5), games already on snapshots stop syncing, with a warning, for the same reason.
+- **Conflicts.** If something else changes the channel in RomM, snapshots for that game stop and the game shows up in Needs you. Choose "Keep sync folder" to push the sync folder's files on top of RomM's, or "Keep RomM's" to write RomM's snapshot into the sync folder (the files it replaces are backed up; you can also delete local files RomM's snapshot doesn't have, which go to the backup folder too).
+- **Renaming.** Change `ROMM_SYNC_CHANNEL_NAME` and restart: the next sync renames every existing channel in RomM. Their history stays. RomM only reads the name a push gives when the push creates the channel, so romm_sync renames the existing ones itself, once per name change. Two things it does not do:
+  - It never reads channel names back from RomM. A channel you rename in RomM keeps that name until `ROMM_SYNC_CHANNEL_NAME` changes again.
+  - If renaming a channel fails, the next sync renames all of them again, including the ones that already worked, until every rename succeeds.
+- **Turning snapshots off again** is not supported: with games already on snapshots, `ROMM_SNAPSHOTS=false` stops romm_sync at startup. Per-file sync would compare against the old per-file saves and states still in RomM. They are older than the last sync, so a file you haven't changed since would count as changed in RomM and **its old content would be pulled over the sync folder copy**, without a prompt.
+
 ## Push-only and force push
 
 **Push-only** never writes, creates, renames or deletes anything in a sync folder: no pulls, no RomM-only downloads, no Keep RomM copy, Add to Local, or Syncthing copy actions. It still uploads to RomM. It also keeps the old modified-time rule: a different file is **pushed if the local mtime is newer than RomM's `updated_at`**, with no prompt and no backup. So saves made in RomM's web player can be overwritten by a local file with a newer date, and the Android bug above applies in full. Keep local copy still works.
@@ -212,4 +232,4 @@ A full sync pulls first so RomM-only files join the library before the push pass
 | First sync after upgrade is slow | States are hashed by downloading them once (section 6) |
 | Deleted a file and it came back | Deletions are not synced; a missing file is pulled or re-pushed from the other side |
 
-The web UI has no login and can overwrite saves. Keep it on your LAN or behind an authenticating proxy.
+The web UI can overwrite saves. Set `WEBUI_USERNAME`, `WEBUI_PASSWORD` and `WEBUI_API_KEY` (see [WEBUI.md](WEBUI.md)) before exposing it beyond your LAN.

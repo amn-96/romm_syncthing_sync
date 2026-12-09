@@ -40,7 +40,8 @@ class SaveState:
     screenshot: Path | None = None  # only populated if the screenshot exists
     id: int | None = None  # will only be populated if the romm save exists
     size: int | None = None  # RomM copies only
-    content_hash: None = None  # RomM does not hash states; TwoWaySync.romm_hash fills the gap
+    content_hash: str | None = None  # RomM copies only (md5). Null before RomM 5.5; TwoWaySync.romm_hash fills the gap
+    snapshot_id: int | None = None  # RomM copies only: the snapshot that holds this copy
 
 
 @dataclass(slots=True)
@@ -55,6 +56,7 @@ class SaveFile:
     content_hash: str | None = None  # RomM copies only (md5). Null for saves RomM could not hash
     slot: str | None = None  # RomM copies only. Only slotted saves can be paired by /api/sync/negotiate
     size: int | None = None  # RomM copies only
+    snapshot_id: int | None = None  # RomM copies only: the snapshot that holds this copy
 
 
 def paired_romm(local: SaveState | SaveFile, romms: list[SaveFile] | list[SaveState]) -> SaveFile | SaveState | None:
@@ -97,6 +99,8 @@ class Game:
     romm_platform: Optional[str] = None  # Platform from RomM (may differ if matched) -- informational
     romm_platform_id: Optional[int] = None  # Platform ID (int) from RomM -- used for api lookups.
     romm_fs_size: Optional[float] = None  # File size in MB from RomM
+    romm_files: list[dict] = field(default_factory=list)  # RomM's file rows (id, file_name, category, sha1_hash, missing_from_fs)
+    snapshot_paths: set[Path] = field(default_factory=set)  # files the snapshot push covers, so the per-file push skips them
 
     # Match quality indicators
     is_matched: bool = False  # Whether this game was successfully matched to RomM
@@ -154,6 +158,7 @@ class Game:
         self.romm_platform = romm_row['platform_slug']
         self.romm_platform_id = romm_row['platform_id']
         self.romm_fs_size = float(romm_row['fs_size_bytes']) / 2**20  # in MB
+        self.romm_files = romm_row.get('files', [])
         self.is_matched = True
 
     def fetch_romm_saves(self):
@@ -193,6 +198,7 @@ class Game:
                                            id=s['id'],
                                            slot=state_slot(s["file_extension"]),
                                            emulator=s['emulator'],
+                                           content_hash=s.get('content_hash'),
                                            size=s.get('file_size_bytes')) for s in rows]
 
     def files_by_kind(self) -> list[tuple[str, list[SaveFile] | list[SaveState], list[SaveFile] | list[SaveState]]]:
@@ -214,13 +220,13 @@ class Game:
         else:
             upload()
 
-    def pull_from_romm(self, engine: 'TwoWaySync') -> None:
+    def pull_from_romm(self, engine: 'TwoWaySync', layout: dict[str, str] | None = None) -> None:
         """Bring this game's RomM files into the sync folders (romm_*_files must be populated). Never pushes."""
         for kind, locals_, romms in self.files_by_kind():
             for romm in romms:
                 local = local_for(romm, locals_, romms)
                 if local is None:
-                    engine.pull_new(self, kind, romm)
+                    engine.pull_new(self, kind, romm, layout)
                 elif engine.verdict(self.romm_id, kind, local, romm) == "pull":
                     engine.pull(self.romm_id, kind, local, romm)
 
@@ -283,6 +289,8 @@ class Game:
         # check if the local save file is already in RomM
         api_ops = get_config().ROMM_CREDENTIALS.saves
         for lsv in self.local_save_files:
+            if lsv.path in self.snapshot_paths:
+                continue
             self._romm_sync(savedata=lsv, romm_items=self.romm_save_files, api_ops=api_ops, force=force, engine=engine)
 
     def sync_local_states_to_remote(self, force: bool = False, engine: 'TwoWaySync | None' = None):
@@ -291,6 +299,8 @@ class Game:
         # Check if the local state file is already in RomM
         api_ops = get_config().ROMM_CREDENTIALS.states
         for lst in self.local_state_files.values():
+            if lst.path in self.snapshot_paths:
+                continue
             self._romm_sync(savedata=lst, romm_items=self.romm_state_files, api_ops=api_ops, force=force, engine=engine)
 
     def summary(self) -> str:

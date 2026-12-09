@@ -12,11 +12,10 @@ from ..store import KEY
 from ..sync_orchestrator import SYNC_LOCK
 from ..layout_migration import plan_migration
 from ..syncthing_setup import subdirs
-from .schemas import (AddLocalRequest, FileKey, LayoutFixRequest, LibraryDuplicateRequest, Message, Ok, ResolveRequest, SyncthingKeepCurrentRequest,
-                      SyncthingResolveRequest, errors)
-from .views import WebContext, plural
-
-PUSH_ONLY = "Push-only mode never writes to the sync folders"
+from .schemas import (AddLocalRequest, FileKey, LayoutFixRequest, LibraryDuplicateRequest, Message, Ok, ResolveRequest, SaveChoiceRequest, SnapshotConflictRequest,
+                      SyncthingKeepCurrentRequest, SyncthingResolveRequest, errors)
+from ..text import plural
+from .views import FEATURE_NOTICES, PUSH_ONLY, WebContext
 
 
 def action_router(ctx: WebContext) -> APIRouter:
@@ -26,12 +25,12 @@ def action_router(ctx: WebContext) -> APIRouter:
     def held_row(body: FileKey) -> dict:
         row = store.library_row(body.rom_id, body.kind, body.file_name, body.emulator)
         if row is None or row["status"] != "blocked":
-            raise HTTPException(404, "That RomM file is not waiting for a decision")
+            raise HTTPException(404, "That file isn't held for a decision.")
         return row
 
     def syncthing_original(path: str, originals: dict[str, Path]) -> Path:
         if path not in originals:
-            raise HTTPException(404, f"No such Syncthing conflict file: {path}")
+            raise HTTPException(404, f"No Syncthing conflict copy named {Path(path).name}. It may already be resolved.")
         return originals[path]
 
     def require_writable(reason: str = PUSH_ONLY) -> None:
@@ -43,7 +42,7 @@ def action_router(ctx: WebContext) -> APIRouter:
         """Keep one side of a conflict or difference. The other side's copy is backed up first."""
         row = store.library_row(body.rom_id, body.kind, body.file_name, body.emulator)
         if row is None or row["status"] not in ("conflict", "differs"):
-            raise HTTPException(404, "No open conflict or difference for that file")
+            raise HTTPException(404, f"{body.file_name} has no open conflict.")
         if body.keep == "romm":
             require_writable()
         with SYNC_LOCK:
@@ -51,7 +50,38 @@ def action_router(ctx: WebContext) -> APIRouter:
                 conflicts.resolve(row, body.keep)
             except (OSError, RuntimeError, requests.RequestException) as error:
                 logger.error(f"Could not resolve {body.file_name}: {error}")
-                raise HTTPException(500, f"Could not resolve: {error}")
+                raise HTTPException(500, f"Couldn't resolve {body.file_name}: {engine.failure_text(error)}")
+        return Ok(ok=True)
+
+    @router.post("/snapshot-conflicts/resolve", responses=errors(404, 409, 500))
+    def resolve_snapshot_conflict(body: SnapshotConflictRequest) -> Ok:
+        """Settle a game whose snapshot channel moved in RomM. Keeping RomM's overwrites sync-folder files, after backing them up."""
+        if body.rom_id not in engine.snapshots.conflicts():
+            raise HTTPException(404, "That game has no snapshot conflict.")
+        if body.keep == "romm":
+            require_writable()
+        with SYNC_LOCK:
+            try:
+                conflicts.resolve_snapshot_conflict(body.rom_id, body.keep, body.delete_extra)
+            except (OSError, RuntimeError, requests.RequestException) as error:
+                logger.error(f"Could not resolve the snapshot conflict of ROM {body.rom_id}: {engine.failure_text(error)}")
+                raise HTTPException(500, f"Couldn't resolve the snapshot conflict: {engine.failure_text(error)}")
+        return Ok(ok=True)
+
+    @router.post("/save-choices/resolve", responses=errors(404, 409, 500))
+    def resolve_save_choice(body: SaveChoiceRequest) -> Ok:
+        """Settle a game that syncs as snapshots and has more than one save file: keep one, or keep them all as they sync."""
+        choice = next((c for c in conflicts.save_choices() if c["rom_id"] == body.rom_id), None)
+        if choice is None or (body.keep is not None and body.keep not in {s["path"] for s in choice["saves"]}):
+            raise HTTPException(404, "That game has no such save to keep.")
+        if body.keep is not None:
+            require_writable("Push-only mode is on, so the other saves' copies in RomM can't be deleted.")
+        with SYNC_LOCK:
+            try:
+                conflicts.resolve_save_choice(choice, body.keep)
+            except (OSError, RuntimeError, requests.RequestException) as error:
+                logger.error(f"Could not settle the saves of ROM {body.rom_id}: {engine.failure_text(error)}")
+                raise HTTPException(500, f"Couldn't settle the saves: {engine.failure_text(error)}")
         return Ok(ok=True)
 
     @router.post("/blocked/add-local", responses=errors(404, 409, 500))
@@ -64,23 +94,23 @@ def action_router(ctx: WebContext) -> APIRouter:
                 conflicts.add_to_local(row, body.layout)
             except LayoutUnavailable as error:
                 logger.warning(f"Not added {body.file_name}: {error}")
-                raise HTTPException(409, f"Not added: {error}")
+                raise HTTPException(409, f"Couldn't add {body.file_name} to the sync folder: {error}")
             except (OSError, RuntimeError, requests.RequestException) as error:
                 logger.error(f"Could not add {body.file_name} to the sync folder: {error}")
-                raise HTTPException(500, f"Could not add to local: {error}")
+                raise HTTPException(500, f"Couldn't add {body.file_name} to the sync folder: {engine.failure_text(error)}")
         return Ok(ok=True)
 
     @router.post("/blocked/delete-romm", responses=errors(404, 409, 500))
     def delete_romm(body: FileKey) -> Ok:
         """Delete a held RomM file the sync-folder copy supersedes. RomM's bytes are backed up first."""
         row = held_row(body)
-        require_writable("Push-only mode never deletes from RomM")
+        require_writable("Push-only mode is on, so RomM files can't be deleted.")
         with SYNC_LOCK:
             try:
                 conflicts.delete_from_romm(row)
             except (OSError, requests.RequestException) as error:
                 logger.error(f"Could not delete {body.file_name} from RomM: {error}")
-                raise HTTPException(500, f"Could not delete from RomM: {error}")
+                raise HTTPException(500, f"Couldn't delete {body.file_name} from RomM: {engine.failure_text(error)}")
         return Ok(ok=True)
 
     @router.post("/syncthing-conflicts/resolve", responses=errors(404, 409, 500))
@@ -93,7 +123,7 @@ def action_router(ctx: WebContext) -> APIRouter:
                 conflicts.resolve_syncthing_conflict(Path(body.path), original, body.keep)
             except OSError as error:
                 logger.error(f"Could not resolve {body.path}: {error}")
-                raise HTTPException(500, f"Could not resolve: {error}")
+                raise HTTPException(500, f"Couldn't resolve {Path(body.path).name}: {engine.failure_text(error)}")
         return Ok(ok=True)
 
     @router.post("/syncthing-conflicts/keep-current", responses=errors(404, 409, 500))
@@ -108,28 +138,28 @@ def action_router(ctx: WebContext) -> APIRouter:
                     conflicts.resolve_syncthing_conflict(Path(path), original, "original")
                 except OSError as error:
                     logger.error(f"Could not resolve {path}: {error}")
-                    raise HTTPException(500, f"Could not resolve {Path(path).name}: {error}")
-        return Message(message=f"Backed up and removed {plural(len(body.paths), 'sync-conflict file')}")
+                    raise HTTPException(500, f"Couldn't resolve {Path(path).name}: {engine.failure_text(error)}")
+        return Message(message=f"Backed up and removed {plural(len(body.paths), 'sync-conflict file')}.")
 
     @router.post("/library-duplicates/resolve", responses=errors(404, 409, 500))
     def resolve_library_duplicate(body: LibraryDuplicateRequest) -> Ok:
         """Keep one copy of a file found in both the platform folder and a core folder; the others are backed up and removed."""
         paths = next((d["paths"] for d in ctx.library_duplicates() if body.keep in d["paths"]), None)
         if paths is None:
-            raise HTTPException(404, f"No duplicate copy at {body.keep}")
+            raise HTTPException(404, "That duplicate is already resolved.")
         require_writable()
         with SYNC_LOCK:
             try:
                 conflicts.resolve_library_duplicate(Path(body.keep), [Path(p) for p in paths if p != body.keep])
             except OSError as error:
                 logger.error(f"Could not resolve {body.keep}: {error}")
-                raise HTTPException(500, f"Could not resolve: {error}")
+                raise HTTPException(500, f"Couldn't resolve {Path(body.keep).name}: {engine.failure_text(error)}")
         return Ok(ok=True)
 
     def platform_dir(body: LayoutFixRequest) -> Path:
         root = ctx.cfg.sync_dir_for(body.kind)
         if body.platform not in subdirs(root):
-            raise HTTPException(404, f"No platform folder {body.platform} under the {body.kind}s folder")
+            raise HTTPException(404, f"There's no {body.platform} folder in the {body.kind}s folder.")
         return root / body.platform
 
     @router.post("/library-structure/preview", responses=errors(400, 404))
@@ -155,8 +185,8 @@ def action_router(ctx: WebContext) -> APIRouter:
                 raise HTTPException(400, str(error))
             except OSError as error:
                 logger.error(f"Library structure fix for {body.platform} stopped: {error}")
-                raise HTTPException(500, f"Stopped: {error}")
-        return {"message": f"Moved {plural(len(moved), 'file')}" + (f", left {len(stayed)}" if stayed else ""), "moved": moved, "stayed": stayed}
+                raise HTTPException(500, f"The move stopped partway: {engine.failure_text(error)} Some files may already have moved.")
+        return {"message": f"Moved {plural(len(moved), 'file')}" + (f" and left {len(stayed)} in place." if stayed else "."), "moved": moved, "stayed": stayed}
 
     @router.post("/orphans/dismiss")
     def dismiss_orphans() -> Message:
@@ -164,21 +194,35 @@ def action_router(ctx: WebContext) -> APIRouter:
         orphans = ctx.orphans()
         store.kv_set("dismissed_orphans", (store.kv_get("dismissed_orphans") or []) + [[o[c] for c in KEY] for o in orphans])
         logger.info(f"Cleared {plural(len(orphans), 'file')} from the no-longer-in-RomM list")
-        return Message(message=f"Cleared {plural(len(orphans), 'file')}")
+        return Message(message=f"Cleared {plural(len(orphans), 'file')}.")
+
+    @router.post("/auth-warning/dismiss")
+    def dismiss_auth_warning() -> Ok:
+        """Hide the "dashboard is unauthenticated" card. The server info keeps a quiet note."""
+        store.kv_set("auth_warning_dismissed", True)
+        return Ok(ok=True)
+
+    @router.post("/feature-notices/{notice}/dismiss", responses=errors(404))
+    def dismiss_feature_notice(notice: str) -> Ok:
+        """Hide a new-feature notice in Needs You for good."""
+        if notice not in FEATURE_NOTICES:
+            raise HTTPException(404, f"No feature notice {notice!r}.")
+        store.kv_set("dismissed_notices", [*(store.kv_get("dismissed_notices") or []), notice])
+        return Ok(ok=True)
 
     @router.post("/actions/prune-backups")
     def prune_backups() -> Message:
         """Delete backups older than LOG_DB_RETENTION_DAYS."""
         with SYNC_LOCK:
-            return Message(message=f"Pruned {plural(conflicts.prune_backups(), 'backup')}")
+            return Message(message=f"Pruned {plural(conflicts.prune_backups(), 'backup')}.")
 
     @router.post("/actions/rebuild-library", responses=errors(500))
     def rebuild_library() -> Message:
         """Run a full sync now. Progress is at /api/actions/rebuild-library/progress."""
         sync_result = ctx.orchestrator.full_sync()
         if not sync_result.success:
-            raise HTTPException(500, f"Rebuild failed: {sync_result.error_message or plural(len(sync_result.games_failed), 'game')}")
-        return Message(message="Library rebuilt")
+            raise HTTPException(500, f"Rebuild failed: {sync_result.error_message}" if sync_result.error_message else f"Rebuild failed for {plural(len(sync_result.games_failed), 'game')}.")
+        return Message(message="Library rebuilt.")
 
     @router.post("/actions/pull", responses=errors(409, 500))
     def pull() -> Message:
@@ -186,7 +230,7 @@ def action_router(ctx: WebContext) -> APIRouter:
         require_writable()
         sync_result = ctx.orchestrator.pull_from_romm()
         if not sync_result.success:
-            raise HTTPException(500, f"Pull failed: {sync_result.error_message or plural(len(sync_result.games_failed), 'game')}")
-        return Message(message="Pulled changes from RomM")
+            raise HTTPException(500, f"Pull failed: {sync_result.error_message}" if sync_result.error_message else f"Pull failed for {plural(len(sync_result.games_failed), 'game')}.")
+        return Message(message="Pulled changes from RomM.")
 
     return router

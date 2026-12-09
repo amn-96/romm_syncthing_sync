@@ -1,24 +1,32 @@
 """Read-only routes: the web UI's page state, and the status API for scripts and agents."""
 import hashlib
 import json
+import time
 
 import requests
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, Response
+from loguru import logger
 
 from ..config import LoggingConfig
+from ..request_errors import describe_request_error
 from ..sync_orchestrator import SYNC_PROGRESS
 from ..syncthing_setup import subdirs
-from .schemas import FILE_STATUSES, FileStatus, Game, GameSummary, HistoryEvent, LastSync, Progress, RommStatus, StatusSummary, SyncthingConflict, errors
-from .views import SYNC_VERSION, WebContext, listed, screenshot_of
+from .schemas import FILE_STATUSES, FileStatus, Game, GameSummary, HistoryEvent, LastSync, Progress, RommStatus, StatusSummary, SyncthingConflict, UpdateStatus, errors
+from .views import IMAGE, SYNC_VERSION, WebContext, latest_image_version, listed, screenshot_of, version_key
 
 RECENT_GAMES = 24  # the UI shows as many as fit, up to this
+UPDATE_CHECK_SECONDS = 6 * 3600
 
 
 def read_router(ctx: WebContext) -> APIRouter:
     router = APIRouter(prefix="/api")
     cfg, store, engine = ctx.cfg, ctx.store, ctx.engine
+    # The web UI starts before the first sync, which can fill empty folders from RomM, so enumerate once here and keep the flag until onboarding
+    if cfg.SYNCTHING_CONFIGURATOR and not any(subdirs(d) for d in cfg.sync_dirs):
+        store.kv_set("library_empty", True)
+    update_check: dict = {}  # the last check: when, and the version found (None if it failed)
 
     @router.get("/state", tags=["web UI"], response_class=Response,
                 responses={200: {"content": {"application/json": {}}, "description": "Everything the page shows, in one payload"},
@@ -30,12 +38,13 @@ def read_router(ctx: WebContext) -> APIRouter:
         unmatched = [game | {"files": files} for game in store.kv_get("unmatched") or [] if (files := [f for f in game["files"] if listed(f)])]
         body = json.dumps(jsonable_encoder({
             "push_only": not engine.writable, "syncthing_configurator": cfg.SYNCTHING_CONFIGURATOR,
-            "library_empty": cfg.SYNCTHING_CONFIGURATOR and not any(subdirs(d) for d in cfg.sync_dirs), "sync_mode": cfg.SYNC_MODE, "romm_url": cfg.ROMM_PUBLIC_URL, "user": ctx.romm_user, "platform_map": ctx.platform_map(),
+            "library_empty": cfg.SYNCTHING_CONFIGURATOR and bool(store.kv_get("library_empty")), "sync_mode": cfg.SYNC_MODE, "unauthenticated": cfg.webui_open, "auth_warning_dismissed": bool(store.kv_get("auth_warning_dismissed")), "feature_notices": ctx.feature_notices(), "romm_url": cfg.ROMM_PUBLIC_URL, "user": ctx.romm_user, "platform_map": ctx.platform_map(),
             "server_info": {"sync_version": SYNC_VERSION, "config": ctx.sync_configuration()},
             "last_sync": ctx.last_sync(games), "recent": store.recent_moves(RECENT_GAMES), "games": games,
             "syncthing_conflicts": filesystem["syncthing_conflicts"],
             "orphans": ctx.orphans(), "ambiguous": store.kv_get("ambiguous") or [],
-            "unmatched": unmatched, "duplicates": filesystem["duplicates"],
+            "unmatched": unmatched, "duplicates": filesystem["duplicates"], "snapshot_conflicts": filesystem["snapshot_conflicts"],
+            "save_choices": ctx.conflicts.save_choices(),
             "library_structure": filesystem["library_structure"], "backups": filesystem["backups"],
             "romm_library": store.kv_get("romm_library") or {"roms": 0, "size_bytes": 0}}), separators=(",", ":")).encode()
         etag = f'"{hashlib.sha1(body).hexdigest()}"'
@@ -82,7 +91,7 @@ def read_router(ctx: WebContext) -> APIRouter:
         """One game with every file: status, note, and the sync-folder (`local`) and RomM (`romm`) copies."""
         if found := next((g for g in ctx.games() if g["rom_id"] == rom_id), None):
             return found
-        raise HTTPException(404, f"No tracked game with RomM ID {rom_id}")
+        raise HTTPException(404, f"No tracked game with RomM ID {rom_id}.")
 
     @router.get("/games/{rom_id}/history", tags=["status"])
     def history(rom_id: int) -> list[HistoryEvent]:
@@ -95,7 +104,7 @@ def read_router(ctx: WebContext) -> APIRouter:
         """The screenshot RetroArch saved beside a state."""
         row = store.library_row(rom_id, "state", file_name, emulator)
         if row is None or not row["local_path"] or not screenshot_of(row["local_path"]).exists():
-            raise HTTPException(404, "No screenshot for that state")
+            raise HTTPException(404, "That state has no screenshot.")
         return FileResponse(screenshot_of(row["local_path"]))
 
     @router.get("/syncthing-conflicts", tags=["status"])
@@ -108,8 +117,24 @@ def read_router(ctx: WebContext) -> APIRouter:
         """A live RomM heartbeat, kept out of /api/state so an unreachable RomM cannot break the page."""
         try:
             return RommStatus(version=ctx.user.get_version())
-        except (requests.RequestException, KeyError) as error:
-            return RommStatus(error=str(error))
+        except requests.RequestException as error:
+            return RommStatus(error=describe_request_error(error, "RomM", ctx.user.url))
+        except KeyError:
+            return RommStatus(error="RomM replied in an unexpected format.")
+
+    @router.get("/update-status", tags=["status"], response_model_exclude_none=True)
+    def update_status() -> UpdateStatus:
+        """The newest published image on ghcr.io, checked at most every few hours, failed checks included. A failed check reports nothing."""
+        if time.monotonic() - update_check.get("at", -UPDATE_CHECK_SECONDS) >= UPDATE_CHECK_SECONDS:
+            update_check.update(at=time.monotonic(), latest=None)
+            try:
+                update_check["latest"] = latest_image_version()
+            except (requests.RequestException, KeyError, ValueError) as error:
+                logger.warning(f"Could not check ghcr.io for a newer version: {error!r}")
+        if not (latest := update_check["latest"]):
+            return UpdateStatus()
+        return UpdateStatus(latest=latest, newer=version_key(latest) > version_key(SYNC_VERSION),
+                            release_url=f"https://github.com/{IMAGE}/releases/tag/v{latest}")
 
     @router.get("/logs", tags=["status"])
     def logs() -> list[str]:

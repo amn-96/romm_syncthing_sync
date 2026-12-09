@@ -16,7 +16,7 @@ One row per push, pull, match, resolution, detected conflict and failed transfer
 |---|---|
 | `ts` | UTC ISO-8601. |
 | `rom_id`, `kind`, `file_name`, `emulator` | The file key. `kind` is `save` or `state`; `emulator` is the core folder / RomM emulator, `''` for the platform folder. RomM keeps one save per `(file_name, emulator)`. |
-| `action` | `push`, `pull` (also RomM-only downloads and Add to Local), `match` (both sides found identical), `resolve_local`, `resolve_romm`, `conflict` (written once when a file newly becomes a conflict; not a baseline). A `differs` file writes no event. |
+| `action` | `push` (also each file a snapshot push changed, with the snapshot entry's id, hash and `created_at` as the RomM columns), `pull` (also RomM-only downloads, Add to Local and Keep RomM's on a snapshot conflict), `match` (both sides found identical), `resolve_local`, `resolve_romm`, `conflict` (written once when a file newly becomes a conflict; not a baseline). A `differs` file writes no event. |
 | `local_hash` | md5 of the local file, directly comparable with RomM's `content_hash`. |
 | `romm_hash`, `romm_updated_at` | RomM's copy. RomM hashes saves but not states, so a state's `romm_hash` is the md5 we recorded for the same `romm_updated_at` (baseline, then `library`), else one download. For saves it is RomM's `content_hash`. `romm_updated_at` is compared at whole seconds because upload responses carry microseconds but later GETs do not. |
 | `device`, `backup_path` | Who changed it (Syncthing device name, `RomM`, `web UI`) and where the overwritten copy went. |
@@ -34,6 +34,7 @@ Rows older than `LOG_DB_RETENTION_DAYS` (default 90) are deleted at startup and 
 
 - `library`: one row per tracked file (local and RomM side), rewritten after every sync pass. This is what the web UI lists. `status` is `synced`, `conflict`, `differs` (content differs and there is no baseline) or `blocked` (a RomM-only file that cannot be downloaded, with the reason in `note`).
 - `sync_runs`: one row per sync pass (`trigger` is `full`, `watch` or `scheduled_pull`) with the checked and failed game counts.
+- `channels`: one row per game that syncs as RomM snapshots: its channel, the last snapshot pushed and its digest, `conflict_id` when the channel moved in RomM, and `save_name`, the sync-folder save the snapshot holds once the game has more than one.
 - `kv`: orphaned history (ROMs no longer in RomM), local games left unsynced because their name matches several RomM games (`ambiguous`), local games with no matching RomM game (`unmatched`), and RomM library totals.
 
 ## Handy queries

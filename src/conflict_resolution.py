@@ -7,10 +7,12 @@ from pathlib import Path
 import requests
 from loguru import logger
 
-from .cores import normalize_core
+from .cores import RETROARCH_FOLDERS, normalize_core
 from .games_class import Game, SaveFile, SaveState
 from .layout_migration import plan_migration, screenshot
 from .library_classes import LibraryScanner
+from .request_errors import describe_rejection
+from .snapshots import Plan, snapshot_extras
 from .two_way_sync import TwoWaySync, file_md5, iso, local_copy, romm_fields
 
 
@@ -62,7 +64,7 @@ class ConflictResolution:
                 backup_path = self._backup(rom_id, f"romm_{file_name}", self.sync.user.download_content(f"{kind}s", row["romm_file_id"]))
                 response = getattr(self.sync.user, f"{kind}s").update(obj=local, rom_id=rom_id, id=row["romm_file_id"])
                 if "id" not in response:
-                    raise RuntimeError(f"RomM rejected the upload: {response}")
+                    raise RuntimeError(describe_rejection(response))
                 event = {"local_hash": file_md5(local.path), "local_mtime": local.modified_at.isoformat(), **romm_fields(response, file_md5(local.path))}
                 row |= {"romm_hash": event["romm_hash"], "romm_updated_at": event["romm_updated_at"], "romm_size": local.path.stat().st_size}
             else:
@@ -74,9 +76,99 @@ class ConflictResolution:
                          "romm_hash": row["romm_hash"], "romm_updated_at": row["romm_updated_at"]}
                 row |= {"local_hash": event["local_hash"], "local_mtime": event["local_mtime"], "local_size": len(content)}
         self.sync.store.add_event(f"resolve_{keep}", rom_id=rom_id, kind=kind, file_name=file_name, emulator=emulator,
-                             device="web UI", backup_path=str(backup_path), **event)
+                             device="Web UI", backup_path=str(backup_path), **event)
         self.sync.store.update_library_row(row | {"status": "synced"})
         logger.info(f"Resolved {file_name}: kept the {keep} copy (backup: {backup_path.name})")
+
+    def resolve_snapshot_conflict(self, rom_id: int, keep: str, delete_extra: bool = False) -> None:
+        """Settle a game whose snapshot channel moved in RomM: "local" pushes the sync folder's snapshot on top of RomM's, "romm" writes
+        RomM's snapshot into the sync folder. Files it replaces, and with `delete_extra` the saves and states RomM's snapshot lacks,
+        go to the backup folder first."""
+        snapshots = self.sync.snapshots
+        game, conflict_id = snapshots.conflicts()[rom_id]
+        game.romm_files = self.sync.user.get_rom(rom_id)["files"]
+        snapshots.begin_run()
+        if (plan := snapshots.plan(game)) is None:
+            raise RuntimeError("Snapshots are off.")
+        if keep == "local":
+            snapshots.keep_sync_folder(game, plan)
+        else:
+            self._write_snapshot(game, plan, self.sync.user.get_snapshot(conflict_id), delete_extra)
+        logger.info(f"Resolved the snapshot conflict of {game.name}: kept the {'sync folder' if keep == 'local' else 'RomM'} copy")
+
+    def _write_snapshot(self, game: Game, plan: Plan, snapshot: dict, delete_extra: bool) -> None:
+        """Write the snapshot's save and states over the game's files, then record the channel as at RomM's snapshot."""
+        cfg, user = self.sync.cfg, self.sync.user
+        targets = []  # (path, "saves" | "states", RomM id)
+        if save := snapshot["save"]:
+            targets.append((plan.save or cfg.sync_dir_for("save") / game.platform / f"{game.name}{Path(save['file_name']).suffix}", "saves", save["id"]))
+        state_dir = cfg.sync_dir_for("state") / game.platform
+        for core, slots in snapshot["states"].items():
+            folder = self.sync.core_folder(state_dir, core) or state_dir / RETROARCH_FOLDERS.get(core, core)
+            for slot, state in slots.items():
+                extension = {"auto": ".state.auto", "0": ".state"}.get(slot, f".state{slot}")
+                targets.append((plan.states.get(core, {}).get(slot) or folder / f"{game.name}{extension}", "states", state["id"]))
+        contents = [(path, user.download_content(kind, file_id)) for path, kind, file_id in targets]
+        if delete_extra:
+            for path in snapshot_extras(plan, snapshot):
+                logger.debug(f"Moved {path.name}, which RomM's snapshot lacks, to {self._backup(game.romm_id, path.name, path.read_bytes()).name}")
+                path.unlink()
+        created_at = datetime.fromisoformat(snapshot["created_at"])
+        for path, content in contents:
+            if path.exists():
+                if path.read_bytes() == content:
+                    continue
+                logger.debug(f"Backed up {path.name} to {self._backup(game.romm_id, path.name, path.read_bytes()).name}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.sync.overwrite(path, content, created_at)
+            logger.debug(f"Wrote {path.name} from snapshot {snapshot['id']}")
+        stored, plan = self.sync.store.channel(game.romm_id), self.sync.snapshots.plan(game)
+        self.sync.store.save_channel(**stored | {"snapshot_id": snapshot["id"], "digest": plan.digest, "cores": sorted(snapshot["states"]),
+                                                 "conflict_id": None, "save_name": plan.save and plan.save.name})
+        self.sync.record_snapshot(game, plan, snapshot, "pull")
+
+    def save_choices(self) -> list[dict]:
+        """Games syncing as snapshots that have more than one save file in the sync folder, minus those kept as they are.
+        `snapshot_save` is the one the snapshot holds (the others sync per file), or None when that is not known and the game is not syncing."""
+        store, saves = self.sync.store, {}
+        for row in store.library():
+            if row["kind"] == "save" and row["local_path"] and row["status"] != "blocked":
+                saves.setdefault(row["rom_id"], []).append(row)
+        kept = store.kv_get("kept_saves") or {}
+        choices = []
+        for rom_id, rows in saves.items():
+            names = sorted(row["file_name"] for row in rows)
+            if len(rows) > 1 and (stored := store.channel(rom_id)) and kept.get(str(rom_id)) != names:
+                choices.append({"rom_id": rom_id, "platform_id": rows[0]["platform_id"], "snapshot_save": stored["save_name"] if stored["save_name"] in names else None,
+                                "saves": [{"file_name": row["file_name"], "path": row["local_path"], "modified_at": row["local_mtime"],
+                                           "size_bytes": row["local_size"], "device": row["local_device"]} for row in rows]})
+        return choices
+
+    def resolve_save_choice(self, choice: dict, keep: str | None) -> None:
+        """Keep the save at path `keep`: the others move to the backup folder, and their per-file copies in RomM, which the next pull
+        would download again, are backed up and deleted. With None, keep every save syncing as it does: the snapshot's in the snapshot,
+        the others per file. Only once the snapshot's save is known."""
+        store, rom_id = self.sync.store, choice["rom_id"]
+        if keep is None:
+            if choice["snapshot_save"] is None:
+                raise RuntimeError("There is no record of which save the snapshot holds, so one has to be kept.")
+            store.kv_set("kept_saves", (store.kv_get("kept_saves") or {}) | {str(rom_id): sorted(s["file_name"] for s in choice["saves"])})
+            logger.info(f"Keeping all {len(choice['saves'])} saves of ROM {rom_id}; {choice['snapshot_save']} stays in its snapshot")
+            return
+        kept = next(s for s in choice["saves"] if s["path"] == keep)
+        dropped_names = {s["file_name"] for s in choice["saves"]} - {kept["file_name"]}
+        for romm in self.sync.user.saves.get(rom_id, choice["platform_id"]):
+            if romm["file_name"] in dropped_names:
+                self.delete_from_romm({"rom_id": rom_id, "kind": "save", "file_name": romm["file_name"], "emulator": romm["emulator"] or "",
+                                       "romm_file_id": romm["id"], "romm_hash": romm.get("content_hash"), "romm_updated_at": romm["updated_at"]})
+        rows = {row["local_path"]: row for row in store.library() if row["rom_id"] == rom_id}
+        for save in (s for s in choice["saves"] if s is not kept):
+            path = Path(save["path"])
+            logger.info(f"Moved {path.name} to {self._backup(rom_id, path.name, path.read_bytes()).name}")
+            path.unlink()
+            if save["path"] in rows:  # the web UI lists save choices from library rows
+                store.delete_library_row(rows[save["path"]])
+        store.set_channel_save(rom_id, Path(keep).name)
 
     def add_to_local(self, row: dict, layout: str) -> None:
         """Write a held ("blocked") RomM file to the sync folder in `layout` ("content" or "core"), never over an existing path."""
@@ -101,7 +193,7 @@ class ConflictResolution:
         self.sync.user.delete_content(f"{kind}s", row["romm_file_id"])
         self.sync.store.add_event("delete_romm", rom_id=row["rom_id"], kind=kind, file_name=file_name, emulator=row["emulator"],
                                   romm_id=row["romm_file_id"], romm_hash=row["romm_hash"], romm_updated_at=row["romm_updated_at"],
-                                  device="web UI", backup_path=str(backup_path))
+                                  device="Web UI", backup_path=str(backup_path))
         self.sync.store.delete_library_row(row)
         logger.info(f"Deleted {file_name} from RomM (backup: {backup_path.name})")
 
@@ -120,9 +212,9 @@ class ConflictResolution:
             if not move.target:
                 why = move.why
             elif row and row["status"] in ("conflict", "differs"):
-                why = "it has an open issue under Needs You"
+                why = "It has an open issue under Needs You."
             elif row and self.sync.store.has_history(row["rom_id"], kind, row["file_name"], emulator):
-                why = f"{move.target.relative_to(platform_dir)} already has sync history from an earlier file"
+                why = f"{move.target.relative_to(platform_dir)} already has sync history from an earlier file."
             else:
                 why = ""
             if why:
@@ -138,14 +230,14 @@ class ConflictResolution:
                 continue
             self.sync.store.rekey(row, emulator)
             key = {"rom_id": row["rom_id"], "kind": kind, "file_name": row["file_name"], "emulator": emulator}
-            self.sync.store.add_event("migrate", **key, local_hash=row["local_hash"], local_mtime=row["local_mtime"], device="web UI")
+            self.sync.store.add_event("migrate", **key, local_hash=row["local_hash"], local_mtime=row["local_mtime"], device="Web UI")
             self.sync.store.delete_library_row(row)
             if kind == "save" and emulator and row["romm_file_id"]:
                 try:
                     self._refile(row, move.target, emulator)
                 except (OSError, RuntimeError, requests.RequestException) as error:
                     logger.error(f"Moved {move.target.name}, but could not re-file it in RomM under {emulator}: {error}")
-                    stayed.append(f"{name}: moved, but not re-filed in RomM under {emulator} ({error})")
+                    stayed.append(f"{name}: moved, but not re-filed in RomM under {emulator}. {self.sync.failure_text(error)}")
             self.sync.store.update_library_row(row | {**key, "local_path": str(move.target)})
         logger.info(f"Library structure fix for {kind}s in {platform}: moved {len(moved)}, left {len(stayed)}")
         return moved, stayed
@@ -162,7 +254,7 @@ class ConflictResolution:
             def upload() -> dict:
                 response = self.sync.user.saves.add(obj=local, rom_id=row["rom_id"], emulator=emulator)
                 if "id" not in response:
-                    raise RuntimeError(f"RomM rejected the upload: {response}")
+                    raise RuntimeError(describe_rejection(response))
                 return response
             self.sync.push(row["rom_id"], "save", local, upload)
         self.delete_from_romm(row | {"emulator": emulator})

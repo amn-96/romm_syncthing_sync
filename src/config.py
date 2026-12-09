@@ -50,15 +50,19 @@ class Config:
                  log_db_retention_days: int = int(os.getenv("LOG_DB_RETENTION_DAYS", "90")),
                  platform_map: Path | None = Path("/config/platform_mapping.yaml") if os.getenv("PLATFORM_MAP_FILE") else None,
                  log_level: str = os.getenv("LOG_LEVEL", "INFO"),
-                 dry_run: bool = os.getenv("DRY_RUN", "false").lower() == "true",
-                 enable_metrics: bool = os.getenv("ENABLE_METRICS", "false").lower() == "true",
                  push_only: bool = os.getenv("PUSH_ONLY", "false").lower() == "true",
+                 snapshots: bool | None = os.getenv("ROMM_SNAPSHOTS").lower() == "true" if os.getenv("ROMM_SNAPSHOTS") else None,
+                 channel_name: str = os.getenv("ROMM_SYNC_CHANNEL_NAME") or "RomM-Syncthing-Sync",
                  syncthing_configurator: bool = os.getenv("SYNCTHING_EXPERIMENTAL_CONFIGURATOR_FLAG", "false").lower() == "true",
                  data_dir: Path = Path(os.getenv("DATA_DIR", "/data")),
                  webui_port: int = int(os.getenv("WEBUI_PORT", "8080")),
+                 webui_username: str = os.getenv("WEBUI_USERNAME", ""),
+                 webui_password: str = os.getenv("WEBUI_PASSWORD", ""),
+                 webui_api_key: str = os.getenv("WEBUI_API_KEY", ""),
                  romm_public_url: str = os.getenv("ROMM_PUBLIC_URL") or os.getenv("ROMM_URL", ""),
                  syncthing_url: str = os.getenv("SYNCTHING_URL", ""),
-                 syncthing_api_key: str = os.getenv("SYNCTHING_API_KEY", "")):
+                 syncthing_api_key: str = os.getenv("SYNCTHING_API_KEY", ""),
+                 syncthing_folder_group: str = os.getenv("SYNCTHING_SYNC_FOLDER_GROUP", "RomM-Syncthing-Sync")):
         """Initialize config from environment variables."""
 
         # ROMM API Configuration
@@ -78,13 +82,21 @@ class Config:
         self.LOG_DB_RETENTION_DAYS: int = log_db_retention_days
         self.PLATFORM_MAP_PATH: Path | None = platform_map
         self.PUSH_ONLY: bool = push_only  # also forced on by validate() when a sync folder is read-only
+        # sync saves and states as snapshots in a RomM channel of their own (RomM 5.5+). None (unset) is settled by SnapshotSync from the database
+        self.ROMM_SNAPSHOTS: bool | None = snapshots
+        self.ROMM_SNAPSHOTS_SET: bool = snapshots is not None  # SnapshotSync overwrites ROMM_SNAPSHOTS; the web UI's notice needs what the user set
+        self.ROMM_SYNC_CHANNEL_NAME: str = channel_name  # label of those channels in RomM
 
         # Web UI, local database and Syncthing
         self.DATA_DIR: Path = data_dir
         self.WEBUI_PORT: int = webui_port
+        self.WEBUI_USERNAME: str = webui_username
+        self.WEBUI_PASSWORD: str = webui_password
+        self.WEBUI_API_KEY: str = webui_api_key  # bearer token for scripts; validate() requires all three web UI auth values or none
         self.ROMM_PUBLIC_URL: str = romm_public_url.rstrip("/")
         self.SYNCTHING_URL: str = syncthing_url.rstrip("/")
         self.SYNCTHING_API_KEY: str = syncthing_api_key
+        self.SYNCTHING_SYNC_FOLDER_GROUP: str = syncthing_folder_group  # Syncthing folder group for shares the setup wizard makes
         self.SYNCTHING_CONFIGURATOR: bool = syncthing_configurator  # undocumented test flag: central Syncthing configurator routes and UI
 
         # Logging Configuration
@@ -95,8 +107,6 @@ class Config:
         LoggingConfig.setup(log_level=self.LOG_LEVEL)
 
         # Feature Flags -- not implemented yet/may not be. Just leaving these here.
-        self.DRY_RUN = dry_run
-        self.ENABLE_METRICS = enable_metrics
 
     def _validate_input_directories(self):
         """Validate that local library directories are configured correctly and exist within the container."""
@@ -127,6 +137,11 @@ class Config:
     def sync_dirs(self) -> list[Path]:
         return [d for d in (self.SAVE_SYNC_DIR, self.STATE_SYNC_DIR, self.ALL_SYNC_DIR) if d]
 
+    @property
+    def webui_open(self) -> bool:
+        """No login is configured, so the web UI and API answer anyone who can reach the port."""
+        return not (self.WEBUI_USERNAME or self.WEBUI_PASSWORD)
+
     def sync_dir_for(self, kind: str) -> Path:
         """Root sync directory that holds `kind` files ("save" or "state"). Files live in <root>/<platform>/."""
         return self.ALL_SYNC_DIR or (self.SAVE_SYNC_DIR if kind == "save" else self.STATE_SYNC_DIR)
@@ -147,6 +162,10 @@ class Config:
             errors.append("ROMM_USERNAME is required for http auth!")
         if self.ROMM_CREDENTIALS.auth_type == "http" and not self.ROMM_CREDENTIALS.password:
             errors.append("ROMM_PASSWORD is required for http auth!")
+
+        webui_auth = (self.WEBUI_USERNAME, self.WEBUI_PASSWORD, self.WEBUI_API_KEY)
+        if any(webui_auth) and not all(webui_auth):
+            errors.append("Set all of WEBUI_USERNAME, WEBUI_PASSWORD and WEBUI_API_KEY, or none for an open web UI!")
 
         errors += self._validate_input_directories()
 

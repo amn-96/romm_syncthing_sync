@@ -61,7 +61,7 @@ Your username in RomM. Required for http auth, not needed for API auth.
 Your password for RomM. Required for http auth, leave empty if using API auth.
 
 **`ROMM_API_LIMIT`**: (optional)
-Pagination limit for pulling the full list of ROM's down from RomM. Default is 500 items / request. Only the platforms that have a folder in your sync folders are read. If RomM rejects large pages, lower this (RomM's own default is 50).
+Pagination limit for pulling the full list of ROM's down from RomM. Default is 500 items / request. Only the platforms that have a folder in your sync folders are read. If RomM rejects large pages, lower this (RomM's own default is 50). RomM 5.5+ rejects values above 1000.
 
 **`ROMM_PUBLIC_URL`**: (optional)
 Address your browser uses for the Web UI's "Open RomM" link. Defaults to `ROMM_URL`. If you are using a reverse proxy address, you do not need to set this. If your `ROMM_URL` is an internal docker network address, you *will* need to set this if you want the webui link to work.
@@ -163,10 +163,21 @@ The default is the incremental sync. I generally recommend using the incremental
     - Host folder for the history database and conflict backups, mounted at `/data`. The compose file defaults it to `./romm_sync_data`.
 - `WEBUI_PORT`
     - Port for the Web UI. Default = 8080.
+- `WEBUI_USERNAME`, `WEBUI_PASSWORD`
+    - Optional login for the Web UI and API (HTTP Basic auth, so browsers show their own login prompt). Set together with `WEBUI_API_KEY`, or leave all three empty for an open UI; the dashboard then shows a warning. romm_sync refuses to start with only some of them. Basic auth is plaintext without TLS, so put the UI behind HTTPS (a reverse proxy) if it leaves your LAN.
+- `WEBUI_API_KEY`
+    - Key for scripts and agents, sent as `Authorization: Bearer <key>` or `X-API-Key: <key>`. Recommended: generate one with `openssl rand -hex 32`. Required whenever `WEBUI_USERNAME` and `WEBUI_PASSWORD` are set.
 - `PUSH_ONLY`
     - Default `false`. Forces push-only mode; also turned on automatically when a sync folder is mounted read-only. See [Web UI](#web-ui).
+- `ROMM_SNAPSHOTS`
+    - Recommended `true`. Push each game's save and core-folder states to RomM as versioned snapshots; older RomM (before 5.5) quietly syncs file by file instead. Unset means off, except for an install whose games already have snapshot channels, which stays on. See [Snapshots](docs/SYNC_STRATEGY.md#8-snapshots). Needs the `assets.write` and `devices.write` scopes.
+    - One-way. The first sync with it on moves every eligible game to snapshots; after that `false` stops the app at startup, since per-file sync would pull the out-of-date copies still in RomM over your files. See [Snapshots](docs/SYNC_STRATEGY.md#8-snapshots).
+- `ROMM_SYNC_CHANNEL_NAME`
+    - Default `RomM-Syncthing-Sync`. Name of the snapshot channels in RomM. Changing it renames the existing ones on the next sync.
 - `SYNCTHING_URL`, `SYNCTHING_API_KEY`
     - Optional. Show which device last changed a file in the Web UI (see [Web UI](#web-ui)).
+- `SYNCTHING_SYNC_FOLDER_GROUP`
+    - Default `RomM-Syncthing-Sync`. Folder group the setup wizard puts its shares in, on the server and on devices; folders already in a group keep it. A local label in Syncthing 2.1+, ignored by older versions. Empty means no group.
 - `LOG_LEVEL`
     - `DEBUG`, `INFO` (default), `WARNING`, `ERROR`, `CRITICAL`. `DEBUG` is very verbose and includes all API calls and file operations. `TRACE` is also accepted.
 - `TZ`
@@ -199,7 +210,7 @@ Open `http://<host>:8080` (`WEBUI_PORT`). It shows the last sync, files that cha
 - **Push-only vs two-way.** Sync folders mounted `:ro` (or `PUSH_ONLY=true`) keep the app push-only: it pushes local files to RomM exactly as before, never writes to the sync folders, and "Keep RomM copy" is disabled. Drop `:ro` to also pull RomM-side changes into the sync folders, and to download saves and states that exist only in RomM (for example from RomM's web player). A download never overwrites an existing file: if its path is taken by a different save, or the matching core folder doesn't exist, it is listed in "Needs you" instead.
 - **History.** `DATA_DIR/romm_sync.db` (SQLite) records every push, pull and resolution. A conflict means the file changed locally and in RomM since the last recorded sync; a file that exists on both sides with no history is baselined silently when the contents match, and otherwise held in "Needs you" as "Differs, no sync history" for a one-time pick (push-only mode still uses modified time, as before).
 - **Device names.** Set `SYNCTHING_URL` and `SYNCTHING_API_KEY` to show which device last changed a file (GET requests only). Syncthing `*.sync-conflict-*` files appear in "Needs you".
-- The UI has no login. Keep it on your LAN or behind your reverse proxy's auth.
+- **Login.** Set `WEBUI_USERNAME`, `WEBUI_PASSWORD` and `WEBUI_API_KEY` to protect the UI and API; see [Optional variables](#optional-variables).
 
 ## History database
 The app keeps a SQLite database in `/data` (keep that volume, or history and change tracking reset when the container is recreated). It records every push, pull, conflict, resolution and failed transfer, which is what lets the app tell "changed here", "changed on RomM" and "changed on both" apart without trusting clocks. Old history is pruned after `LOG_DB_RETENTION_DAYS`. See [docs/SYNC_DB.md](docs/SYNC_DB.md) for the tables and details.
@@ -211,5 +222,6 @@ The app keeps a SQLite database in `/data` (keep that volume, or history and cha
 - The game files (ROM, with one M) on your device are assumed to be *already* the same files as the ROMs in your RomM library. Set up your RomM library before trying to run this app.
 
 ## Known issues
-- States are not covered by RomM's device sync (`/api/sync/negotiate`), so state conflicts rely on the local history database and RomM's `updated_at`.
-- The Web UI has no login (see [Web UI](#web-ui)).
+- States are not covered by RomM's device sync (`/api/sync/negotiate`), so state conflicts rely on the local history database: content hashes, with RomM's `updated_at` only for history recorded before states were hashed.
+- A game with more than one save file (`.srm` and `.sav` from emulators that save in different formats, NDS `.dsv` and `.sav`, companion files like `.rtc`) syncs file by file and never moves to RomM snapshots. A game already on snapshots that gains a second save keeps its snapshot for the save it held, and Needs you asks which save to keep. See [SYNC_STRATEGY.md](docs/SYNC_STRATEGY.md#8-snapshots) section 8.
+- Unix only. romm_sync and Syncthing are expected to run on Linux or another Unix (in Docker or not). The Syncthing setup finds the sync folders by walking Syncthing's directory listing from `/`, so a Syncthing on Windows (`C:\` paths) is not searched; enter its folder paths by hand on the Connect step.

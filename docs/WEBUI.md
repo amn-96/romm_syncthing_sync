@@ -2,7 +2,7 @@
 
 The web UI (`http://<host>:8080`, set by `WEBUI_PORT`) is where romm_sync shows you what it did and asks about what it will not decide on its own. This page walks through it from the top of the page down. For why a file lands in a given state, see [Sync strategy](SYNC_STRATEGY.md); for setup, see the [Configuration guide](../CONFIGURATION_GUIDE.md#web-ui).
 
-There is no login. Keep the port on your LAN or behind a reverse proxy with auth.
+Set `WEBUI_USERNAME`, `WEBUI_PASSWORD` and `WEBUI_API_KEY` to require a login (HTTP Basic auth, so the browser shows its own prompt; the key is for scripts). Set all three or none: romm_sync refuses to start with only some. With none set the UI and API are open to anyone who can reach the port, and the page shows an "unauthenticated" warning card (dismissable). Basic auth is plaintext without TLS, so put it behind HTTPS if it leaves your LAN.
 
 ## 1. The overview
 
@@ -24,6 +24,8 @@ The toggle in the top right switches between the two themes.
   - *conflict*: changed locally and in RomM since the last sync.
   - *difference*: both sides exist, the content differs, and there is no sync history to say which one is right.
   - *not downloaded*: a file that only exists in RomM and cannot be placed locally.
+  - *snapshot conflict*: RomM's Syncthing snapshot history for the game has a snapshot this sync folder didn't make. **Keep sync folder** pushes the sync folder's files on top of it; **Keep RomM's** writes its files into the sync folder, backing up what they replace, and offers to also delete sync-folder saves and states RomM's snapshot lacks (moved to the backup folder).
+  - *several save files*: a game that syncs as RomM snapshots has more than one save file, usually from emulators that save in different formats (`.srm` and `.sav`). The snapshot keeps the save it already held and the others sync file by file. **Keep this save** keeps one: the others go to the backup folder, and their file-by-file copies in RomM are backed up and deleted, since the next pull would download them again. **Keep all** leaves them syncing as they are, until the set of save files changes. If romm_sync has no record of which save the snapshot holds, the game doesn't sync until one is kept.
   - *Syncthing copy*: a `.sync-conflict` copy left by Syncthing.
   - *Not synced: N RomM matches*: the local game name matches several RomM games.
 - **Last Synced.** Under "Sync Overview": the games whose files moved most recently, newest first, as one row of small cards (cover, how long ago, number of saves and states, and a check or an exclamation mark if the game has an open issue). Only real transfers count, so a sync that found nothing to do adds nothing. Click a card to open the game. A phone shows up to three, a wide screen as many as fit.
@@ -79,6 +81,8 @@ The search box finds games by name, files by file name, and platforms by any nam
 ![Searching for mame finds the Arcade platform through its folder mapping](webgui-images/webgui_sync-overview-search.png)
 
 ## 3. Resolving things
+
+After an upgrade, a dismissable notice at the top of "Needs you" can introduce a new feature that needs a setting, such as `ROMM_SNAPSHOTS` while it is unset. Dismissed, it does not return.
 
 Click a card in "Needs you" to open that game's issues. Each file is shown side by side, the Syncthing copy and the RomM copy, with its modified time, size and the first characters of its md5. Pick **Keep Syncthing copy** or **Keep RomM copy**. The copy you did not keep is saved to the backup folder first, and the file then syncs normally. There are two cases, which differ in what the app knows.
 
@@ -138,7 +142,7 @@ In a modal, **Keep RomM copy** is greyed out because it would overwrite the sync
 
 ![Actions menu in push-only mode](webgui-images/webgui_pushonly-menu.png)
 
-The actions menu (top right) starts with a read-only **Server info** block: the RomM user the app is connected as (avatar, name and role) beside its heading, this app's version, the RomM version (checked every 30 minutes and each time the menu opens; a red ⚠ on the menu button means RomM did not answer) and a collapsible **Sync Configuration** list of the settings that shape the sync. Then come the server totals and the maintenance actions. In push-only mode "Pull changes from RomM" is disabled and a note explains why. Unlike two-way mode, push-only still decides what to upload by modified time, so see [Sync strategy](SYNC_STRATEGY.md#push-only-and-force-push) before relying on it.
+The actions menu (top right) starts with a read-only **Server info** block: the RomM user the app is connected as (avatar, name and role) beside its heading, this app's version, the RomM version (checked every 30 minutes and each time the menu opens; a red ⚠ on the menu button means RomM did not answer) and a collapsible **Sync Configuration** list of the settings that shape the sync. Then come the server totals and the maintenance actions. When ghcr.io has a newer version, a ⚠ line linking its release notes leads the maintenance section, and a popup points at the menu button for a few seconds after the page loads. In push-only mode "Pull changes from RomM" is disabled and a note explains why. Unlike two-way mode, push-only still decides what to upload by modified time, so see [Sync strategy](SYNC_STRATEGY.md#push-only-and-force-push) before relying on it.
 
 ## 5. Also on the page
 
@@ -153,6 +157,8 @@ Every action that writes shares one lock with the sync loop, so a click waits fo
 
 For scripts and agents debugging a sync, read-only endpoints answer the same questions as the page in small JSON responses. An agent that knows only the address can find its way: `/llms.txt` explains the API and how to resolve each kind of problem, `GET /api` lists every route, every response carries a `Link` header to `/openapi.json`, and a 404 on an unknown path names all three. Field descriptions are at `http://<host>:8080/docs`.
 
+Every endpoint needs the login when one is set. Scripts and agents can instead send `WEBUI_API_KEY` as `Authorization: Bearer <key>` or `X-API-Key: <key>`. A request with neither gets `401` with `{"detail": "Login required."}`. A browser POST started by another site (`Sec-Fetch-Site: cross-site`) gets `403`, login or not; scripts don't send that header.
+
 File status and Syncthing conflict copies are separate: a game can be `synced` and still have `.sync-conflict` copies.
 
 | Endpoint | Returns |
@@ -164,5 +170,6 @@ File status and Syncthing conflict copies are separate: a game can be `synced` a
 | `GET /api/syncthing-conflicts` | Every Syncthing conflict copy, with its `rom_id` (null for an untracked file) and the current file it conflicts with |
 | `GET /api/games/{rom_id}/history` | That game's sync events, newest first |
 | `GET /api/romm-status` | RomM's version, or the error reaching it |
+| `GET /api/update-status` | The newest published version on ghcr.io, whether it is newer than this one, and its release notes. Checked at most every 6 hours; empty when ghcr.io could not be reached, which logs a warning |
 
 `rom_id` is RomM's ID for the ROM.

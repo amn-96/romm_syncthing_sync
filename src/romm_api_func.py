@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import math
@@ -26,7 +27,7 @@ class RommSaves:
         params = {key: value for key, value in {"rom_id": rom_id, "platform_id": platform_id}.items() if value is not None}
         response = requests.get(url, params=params, **self.romm_user._auth_kwargs())
         logger.debug(f"GET {url} - {response.status_code}")
-        return response.json()
+        return self.romm_user.without_own_channels(response.json())
 
     def add(self,
             obj: 'SaveFile',
@@ -51,6 +52,7 @@ class RommSaves:
                 **self.romm_user._auth_kwargs()
             )
             logger.debug(f"POST {url} - {response.status_code}")
+            response.raise_for_status()
             return self.romm_user.mark_own("saves", response.json())
 
     def update(self,
@@ -82,6 +84,7 @@ class RommSaves:
                 **self.romm_user._auth_kwargs()
             )
             logger.debug(f"PUT {url} - {response.status_code}")
+            response.raise_for_status()
             return self.romm_user.mark_own("saves", response.json())
 
 
@@ -101,7 +104,7 @@ class RommStates:
         response = requests.get(url, params=params, **self.romm_user._auth_kwargs())
         logger.debug(f"GET {url} - {response.status_code}")
 
-        return response.json()
+        return self.romm_user.without_own_channels(response.json())
 
     def add(self,
             obj: 'SaveState',
@@ -137,6 +140,7 @@ class RommStates:
                     **self.romm_user._auth_kwargs()
                 )
                 logger.debug(f"POST {url} - {response.status_code}")
+                response.raise_for_status()
                 return self.romm_user.mark_own("states", response.json())
             finally:
                 if screenshot_f:
@@ -178,6 +182,7 @@ class RommStates:
                     **self.romm_user._auth_kwargs()
                 )
                 logger.debug(f"PUT {url} - {response.status_code}")
+                response.raise_for_status()
                 return self.romm_user.mark_own("states", response.json())
             finally:
                 if screenshot_f:
@@ -193,8 +198,6 @@ class RommUser:
                  romm_url: str = os.getenv("ROMM_URL", ""),
                  romm_username: str = os.getenv("ROMM_USERNAME", ""),
                  romm_password: str = os.getenv("ROMM_PASSWORD", ""),
-                 romm_base_dir: Path = Path(os.getenv("ROMM_BASE_DIR", "")),
-                 romm_container_name: str = os.getenv("ROMM_CONTAINER_NAME", "rommapp"),
                  api_limit: int = int(os.getenv("ROMM_API_LIMIT", "500")),
                  auth_type: str = os.getenv("ROMM_AUTH_TYPE", "http"),
                  romm_api_token: str = os.getenv("ROMM_API_TOKEN", "")):
@@ -202,17 +205,17 @@ class RommUser:
         self.url = romm_url
         self.user = romm_username
         self.password = romm_password
-        self.romm_base_dir = romm_base_dir
-        self.romm_container_name = romm_container_name
         self.api_limit = api_limit
         self.auth_type = auth_type
         self.api_token = romm_api_token
         self._saves = None
         self._states = None
+        self._device_id: str | None = None
         # What this app itself wrote to RomM, so a poll can tell its own changes from another device's
         self._own_lock = threading.Lock()
         self._own_updates: dict[tuple[str, int], str] = {}  # (kind, id) -> updated_at RomM stamped on our upload
         self._own_deletes: set[tuple[str, int]] = set()
+        self.own_channels: set[str] = set()  # snapshot channels only this app writes to; their rows are not the legacy sync's business
 
     def _auth_kwargs(self) -> dict:
         if self.auth_type == "api":
@@ -240,6 +243,10 @@ class RommUser:
                 self._own_updates[(kind, body["id"])] = body["updated_at"]
         return body
 
+    def without_own_channels(self, rows: list[dict]) -> list[dict]:
+        """Saves or states minus the timestamped rows our own snapshots leave in RomM, which would pair with nothing local."""
+        return [row for row in rows if row.get("channel_id") not in self.own_channels]
+
     def fingerprint(self) -> dict[tuple[str, int], str]:
         """{("saves"|"states", id): updated_at} for everything the user has in RomM. Two list requests, no disk access."""
         return {(kind, row["id"]): row.get("updated_at") for kind, rows in (("saves", self.saves.get()), ("states", self.states.get()))
@@ -263,6 +270,17 @@ class RommUser:
         response.raise_for_status()
         return response.json()
 
+    def get_rom(self, rom_id: int) -> dict:
+        response = requests.get(f"{self.url}/api/roms/{rom_id}", timeout=30, **self._auth_kwargs())
+        response.raise_for_status()
+        return response.json()
+
+    def get_snapshot(self, snapshot_id: int) -> dict:
+        response = requests.get(f"{self.url}/api/snapshots/{snapshot_id}", timeout=30, **self._auth_kwargs())
+        logger.debug(f"GET {response.url} - {response.status_code}")
+        response.raise_for_status()
+        return response.json()
+
     def get_version(self) -> str:
         response = requests.get(f"{self.url}/api/heartbeat", timeout=10, **self._auth_kwargs())
         response.raise_for_status()
@@ -283,12 +301,38 @@ class RommUser:
         with self._own_lock:
             self._own_deletes.add((kind, file_id))
 
+    def register_device(self) -> str:
+        """Register this app as a RomM device once per process and return its id. RomM has nothing to match a repeat registration on, so
+        each one would add a device."""
+        if self._device_id is None:
+            device = requests.post(f"{self.url}/api/devices", json={"name": "romm_sync", "client": "romm_sync", "allow_existing": True},
+                                   **self._auth_kwargs())
+            device.raise_for_status()
+            self._device_id = device.json()["device_id"]
+        return self._device_id
+
+    def supports_snapshots(self) -> bool:
+        """RomM 5.5 and later list their snapshot settings under SAVE_SYNC in the heartbeat."""
+        response = requests.get(f"{self.url}/api/heartbeat", timeout=10, **self._auth_kwargs())
+        response.raise_for_status()
+        return "SAVE_SYNC" in response.json()
+
+    def rename_channel(self, channel_id: str, label: str) -> requests.Response:
+        """PATCH a channel's label. RomM only reads a push's label when the push creates the channel. The caller reads the status."""
+        response = requests.patch(f"{self.url}/api/channels/{channel_id}", json={"label": label}, timeout=30, **self._auth_kwargs())
+        logger.debug(f"PATCH {response.url} - {response.status_code}")
+        return response
+
+    def push_snapshot(self, manifest: dict, parts: dict[str, tuple[str, bytes]]) -> requests.Response:
+        """POST a snapshot manifest with the content `parts` ({part key: (file name, bytes)}) RomM lacks. The caller reads the status."""
+        response = requests.post(f"{self.url}/api/snapshots", params={"device_id": self.register_device()}, timeout=120,
+                                 files={"manifest": (None, json.dumps(manifest)), **parts}, **self._auth_kwargs())
+        logger.debug(f"POST {response.url} ({len(parts)} part(s)) - {response.status_code}")
+        return response
+
     def negotiate_saves(self, saves: list[dict]) -> dict:
-        """Register this app as a RomM device (idempotent) and ask RomM how each client save compares to the server's."""
-        device = requests.post(f"{self.url}/api/devices", json={"name": "romm_sync", "client": "romm_sync", "allow_existing": True},
-                               **self._auth_kwargs())
-        device.raise_for_status()
-        response = requests.post(f"{self.url}/api/sync/negotiate", json={"device_id": device.json()["device_id"], "saves": saves},
+        """Ask RomM how each client save compares to the server's."""
+        response = requests.post(f"{self.url}/api/sync/negotiate", json={"device_id": self.register_device(), "saves": saves},
                                  **self._auth_kwargs())
         logger.debug(f"POST {response.url} ({len(saves)} save(s)) - {response.status_code}")
         response.raise_for_status()
@@ -315,8 +359,9 @@ class RommUser:
 
         return data
 
-    # RomM adds these gallery extras to a /api/roms page unless told not to; this app never reads them
-    LIBRARY_EXTRAS_OFF = {"with_char_index": "false", "with_filter_values": "false", "with_rom_id_index": "false"}
+    # RomM adds gallery extras and per-provider metadata to a /api/roms page unless told not to; this app reads neither
+    LIBRARY_EXTRAS_OFF = {"with_char_index": "false", "with_rom_id_index": "false", "with_provider_metadata": "false"}
+    LIBRARY_EXTRAS_ON = {"with_files": "true"}  # RomM 5.5 lists a ROM's files only when asked; a snapshot channel is keyed to one
     LIBRARY_TIMEOUT = (10, 180)  # connect, read: a big page can take RomM a while
 
     def get_full_library(self, on_page: Callable[[int], None] | None = None, platform_ids: list[int] | None = None,
@@ -337,7 +382,7 @@ class RommUser:
         limit = self.api_limit
 
         while True:
-            params = {"limit": limit, "offset": offset, **self.LIBRARY_EXTRAS_OFF}
+            params = {"limit": limit, "offset": offset, **self.LIBRARY_EXTRAS_OFF, **self.LIBRARY_EXTRAS_ON}
             if platform_ids:
                 params["platform_ids"] = list(platform_ids)
 

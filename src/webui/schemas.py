@@ -21,6 +21,18 @@ class ResolveRequest(FileKey):
     keep: Literal["local", "romm"]
 
 
+class SnapshotConflictRequest(BaseModel):
+    rom_id: int
+    keep: Literal["local", "romm"] = Field(description="Push the sync folder's snapshot on top of RomM's, or write RomM's into the sync folder")
+    delete_extra: bool = Field(False, description="With keep=romm, also move sync-folder saves and states RomM's snapshot lacks to the backup folder")
+
+
+class SaveChoiceRequest(BaseModel):
+    rom_id: int
+    keep: str | None = Field(description="Path of the save to keep; the others are backed up and removed, in the sync folder and in RomM. "
+                                         "null keeps every save syncing as it does")
+
+
 class AddLocalRequest(FileKey):
     layout: Literal["content", "core"] = Field(description="Platform folder, or the emulator's core folder")
 
@@ -56,6 +68,7 @@ class Copy(BaseModel):
 
 class RommCopy(Copy):
     id: int = Field(description="RomM save or state ID")
+    snapshot_id: int | None = Field(description="The RomM snapshot that holds this copy; null for a save or state synced on its own")
 
 
 class TrackedFile(BaseModel):
@@ -164,6 +177,12 @@ class HistoryEvent(BaseModel):
 class RommStatus(BaseModel):
     version: str | None = None
     error: str | None = Field(None, description="Why RomM could not be reached")
+
+
+class UpdateStatus(BaseModel):
+    latest: str | None = Field(None, description="Newest published image version; absent when ghcr.io could not be reached")
+    newer: bool = Field(False, description="`latest` is newer than the running version")
+    release_url: str | None = None
 
 
 class Progress(BaseModel):
