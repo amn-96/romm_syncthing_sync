@@ -53,6 +53,10 @@ class LayoutFixRequest(BaseModel):
     core_folder: str = Field("", description="Existing core folder for loose saves, or for states whose core can't be read from the file")
 
 
+class LayoutDeleteRequest(LayoutFixRequest):
+    source: str = Field(description="File to delete, as /api/library-structure/preview lists it in moves[].source")
+
+
 class SyncthingKeepCurrentRequest(BaseModel):
     paths: list[str] = Field(description="Full paths of the .sync-conflict copies to back up and remove")
 # endregion

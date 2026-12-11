@@ -48,7 +48,7 @@ You can get a token by clicking on your profile image in your RomM webUI (top ri
 | `me.read` | Your username and avatar in the web UI |
 | `roms.read` | Reading the ROM library and cover art |
 | `assets.read`, `assets.write` | Listing, downloading, uploading, and deleting saves and states |
-| `devices.read`, `devices.write` | Registering as a RomM device and asking RomM which saves changed (RomM 5.x device sync) |
+| `devices.read`, `devices.write` | Registering your devices in RomM, so uploads are credited to them |
 
 The screenshot below is an older token with extra scopes (`platforms.read`, `collections.read`, `me.write`, `roms.user.*`). They're harmless but not needed.
 
@@ -175,7 +175,7 @@ The default is the incremental sync. I generally recommend using the incremental
 - `ROMM_SYNC_CHANNEL_NAME`
     - Default `RomM-Syncthing-Sync`. Name of the snapshot channels in RomM. Changing it renames the existing ones on the next sync.
 - `SYNCTHING_URL`, `SYNCTHING_API_KEY`
-    - Optional. Show which device last changed a file in the Web UI (see [Web UI](#web-ui)).
+    - Optional. Show which device last changed a file in the Web UI (see [Web UI](#web-ui)), and credit uploads to that device in RomM (see [Devices in RomM](docs/SYNC_STRATEGY.md#devices-in-romm)).
 - `SYNCTHING_SYNC_FOLDER_GROUP`
     - Default `RomM-Syncthing-Sync`. Folder group the setup wizard puts its shares in, on the server and on devices; folders already in a group keep it. A local label in Syncthing 2.1+, ignored by older versions. Empty means no group.
 - `LOG_LEVEL`
@@ -209,7 +209,7 @@ Open `http://<host>:8080` (`WEBUI_PORT`). It shows the last sync, files that cha
 
 - **Push-only vs two-way.** Sync folders mounted `:ro` (or `PUSH_ONLY=true`) keep the app push-only: it pushes local files to RomM exactly as before, never writes to the sync folders, and "Keep RomM copy" is disabled. Drop `:ro` to also pull RomM-side changes into the sync folders, and to download saves and states that exist only in RomM (for example from RomM's web player). A download never overwrites an existing file: if its path is taken by a different save, or the matching core folder doesn't exist, it is listed in "Needs you" instead.
 - **History.** `DATA_DIR/romm_sync.db` (SQLite) records every push, pull and resolution. A conflict means the file changed locally and in RomM since the last recorded sync; a file that exists on both sides with no history is baselined silently when the contents match, and otherwise held in "Needs you" as "Differs, no sync history" for a one-time pick (push-only mode still uses modified time, as before).
-- **Device names.** Set `SYNCTHING_URL` and `SYNCTHING_API_KEY` to show which device last changed a file (GET requests only). Syncthing `*.sync-conflict-*` files appear in "Needs you".
+- **Device names.** Set `SYNCTHING_URL` and `SYNCTHING_API_KEY` to show which device last changed a file (GET requests to Syncthing only). Syncthing `*.sync-conflict-*` files appear in "Needs you".
 - **Login.** Set `WEBUI_USERNAME`, `WEBUI_PASSWORD` and `WEBUI_API_KEY` to protect the UI and API; see [Optional variables](#optional-variables).
 
 ## History database
@@ -222,6 +222,6 @@ The app keeps a SQLite database in `/data` (keep that volume, or history and cha
 - The game files (ROM, with one M) on your device are assumed to be *already* the same files as the ROMs in your RomM library. Set up your RomM library before trying to run this app.
 
 ## Known issues
-- States are not covered by RomM's device sync (`/api/sync/negotiate`), so state conflicts rely on the local history database: content hashes, with RomM's `updated_at` only for history recorded before states were hashed.
+- Conflicts are found with the local history database: content hashes, with RomM's `updated_at` only for history recorded before states were hashed.
 - A game with more than one save file (`.srm` and `.sav` from emulators that save in different formats, NDS `.dsv` and `.sav`, companion files like `.rtc`) syncs file by file and never moves to RomM snapshots. A game already on snapshots that gains a second save keeps its snapshot for the save it held, and Needs you asks which save to keep. See [SYNC_STRATEGY.md](docs/SYNC_STRATEGY.md#8-snapshots) section 8.
 - Unix only. romm_sync and Syncthing are expected to run on Linux or another Unix (in Docker or not). The Syncthing setup finds the sync folders by walking Syncthing's directory listing from `/`, so a Syncthing on Windows (`C:\` paths) is not searched; enter its folder paths by hand on the Connect step.

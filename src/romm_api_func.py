@@ -10,6 +10,7 @@ from loguru import logger
 
 if TYPE_CHECKING:
     from src.games_class import SaveFile, SaveState
+    from src.syncthing import SyncthingResolver
 
 
 class RommSaves:
@@ -42,7 +43,8 @@ class RommSaves:
 
         with open(local_filepath, 'rb') as f:
             files = {'saveFile': (local_filepath.name, f)}
-            params = {"rom_id": rom_id, "emulator": emulator}
+            # overwrite: RomM would 409 a device it hasn't seen sync this save, and the baseline already decided the push
+            params = {"rom_id": rom_id, "emulator": emulator, "device_id": self.romm_user.device_id(local_filepath), "overwrite": True}
 
             url = f"{self.romm_user.url}/api/saves/"
             response = requests.post(
@@ -80,6 +82,7 @@ class RommSaves:
             url = f"{self.romm_user.url}/api/saves/{id}"
             response = requests.put(
                 url,
+                params={"device_id": self.romm_user.device_id(local_filepath)},
                 files=files,
                 **self.romm_user._auth_kwargs()
             )
@@ -135,7 +138,7 @@ class RommStates:
                 url = f"{self.romm_user.url}/api/states/"
                 response = requests.post(
                     url,
-                    params={"rom_id": rom_id, 'emulator': emulator},
+                    params={"rom_id": rom_id, 'emulator': emulator, "device_id": self.romm_user.device_id(local_filepath)},
                     files=files,
                     **self.romm_user._auth_kwargs()
                 )
@@ -178,6 +181,7 @@ class RommStates:
                 url = f"{self.romm_user.url}/api/states/{id}"
                 response = requests.put(
                     url,
+                    params={"device_id": self.romm_user.device_id(local_filepath)},
                     files=files,
                     **self.romm_user._auth_kwargs()
                 )
@@ -210,7 +214,8 @@ class RommUser:
         self.api_token = romm_api_token
         self._saves = None
         self._states = None
-        self._device_id: str | None = None
+        self.resolver: "SyncthingResolver | None" = None
+        self._device_ids: dict[str, str] = {}  # hostname -> RomM device id
         # What this app itself wrote to RomM, so a poll can tell its own changes from another device's
         self._own_lock = threading.Lock()
         self._own_updates: dict[tuple[str, int], str] = {}  # (kind, id) -> updated_at RomM stamped on our upload
@@ -301,15 +306,20 @@ class RommUser:
         with self._own_lock:
             self._own_deletes.add((kind, file_id))
 
-    def register_device(self) -> str:
-        """Register this app as a RomM device once per process and return its id. RomM has nothing to match a repeat registration on, so
-        each one would add a device."""
-        if self._device_id is None:
-            device = requests.post(f"{self.url}/api/devices", json={"name": "romm_sync", "client": "romm_sync", "allow_existing": True},
-                                   **self._auth_kwargs())
-            device.raise_for_status()
-            self._device_id = device.json()["device_id"]
-        return self._device_id
+    def device_id(self, path: Path | None) -> str | None:
+        """RomM device of the Syncthing device that last changed the file, or romm_sync's own when that can't be told.
+        RomM matches a repeat registration on hostname plus platform. None if RomM refuses to register it."""
+        hostname, name = (path and self.resolver and self.resolver.modifier(path)) or ("romm_sync", "romm_sync")
+        if hostname not in self._device_ids:
+            response = requests.post(f"{self.url}/api/devices", json={"name": name, "client": "romm_sync", "hostname": hostname,
+                                     "platform": "syncthing", "allow_existing": True}, **self._auth_kwargs())
+            try:
+                response.raise_for_status()
+            except requests.HTTPError as error:  # no device API, or a token without devices.write: upload without a device
+                logger.warning(f"Could not register {name} as a RomM device: {error}")
+                return None
+            self._device_ids[hostname] = response.json()["device_id"]
+        return self._device_ids[hostname]
 
     def supports_snapshots(self) -> bool:
         """RomM 5.5 and later list their snapshot settings under SAVE_SYNC in the heartbeat."""
@@ -323,23 +333,12 @@ class RommUser:
         logger.debug(f"PATCH {response.url} - {response.status_code}")
         return response
 
-    def push_snapshot(self, manifest: dict, parts: dict[str, tuple[str, bytes]]) -> requests.Response:
+    def push_snapshot(self, manifest: dict, parts: dict[str, tuple[str, bytes]], device_id: str | None) -> requests.Response:
         """POST a snapshot manifest with the content `parts` ({part key: (file name, bytes)}) RomM lacks. The caller reads the status."""
-        response = requests.post(f"{self.url}/api/snapshots", params={"device_id": self.register_device()}, timeout=120,
+        response = requests.post(f"{self.url}/api/snapshots", params={"device_id": device_id}, timeout=120,
                                  files={"manifest": (None, json.dumps(manifest)), **parts}, **self._auth_kwargs())
         logger.debug(f"POST {response.url} ({len(parts)} part(s)) - {response.status_code}")
         return response
-
-    def negotiate_saves(self, saves: list[dict]) -> dict:
-        """Ask RomM how each client save compares to the server's."""
-        response = requests.post(f"{self.url}/api/sync/negotiate", json={"device_id": self.register_device(), "saves": saves},
-                                 **self._auth_kwargs())
-        logger.debug(f"POST {response.url} ({len(saves)} save(s)) - {response.status_code}")
-        response.raise_for_status()
-        return response.json()
-
-    def complete_sync_session(self, session_id: int) -> None:
-        requests.post(f"{self.url}/api/sync/sessions/{session_id}/complete", json={}, **self._auth_kwargs()).raise_for_status()
 
     def _validate_library_response(self, response) -> dict:
         """Validate and parse ROMM API library response."""

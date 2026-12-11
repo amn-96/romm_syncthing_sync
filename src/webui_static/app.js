@@ -495,8 +495,10 @@ function statusRow(game, file, status = file.status) {
   document.addEventListener("contextmenu", (e) => { if (chipOf(e)) e.preventDefault(); });  // Android long-press menu
 }
 
-function copyLine(copy, badge) {
-  return `<span class="copy-when">${stamp(copy.modified_at)} <span class="dim">(${ago(copy.modified_at)})</span>${badge ? ` <span class="newer">${badge}</span>` : ""}</span>
+const modifiedWhen = (copy) => `${stamp(copy.modified_at)} <span class="dim">(${ago(copy.modified_at)})</span>`;
+
+function copyLine(copy, badge, when = modifiedWhen(copy)) {
+  return `<span class="copy-when">${when}${badge ? ` <span class="newer">${badge}</span>` : ""}</span>
     <span class="dim">${esc(copy.device)} · ${kb(copy.size_bytes)}${copy.hash ? ` · <span class="mono">${esc(copy.hash.slice(0, 10))}</span>` : ""}</span>`;
 }
 
@@ -621,9 +623,10 @@ function saveChoiceIssue(c) {
   const why = c.snapshot_save
     ? `RomM's snapshot holds <strong>${esc(c.snapshot_save)}</strong>; the other saves sync as separate files, so emulators reading different files don't share progress.`
     : "Not synced: there is no record of which save RomM's snapshot holds. Keep one to sync again.";
-  const rows = [...c.saves].sort((x, y) => new Date(y.modified_at) - new Date(x.modified_at)).map((s) => `
+  const rows = [...c.saves].sort((x, y) => (y.last_synced ?? "").localeCompare(x.last_synced ?? "")).map((s) => `
       <div class="st-copy">
-        <div class="copy">${copyLine({ ...s, device: s.device ? `${s.file_name} · ${s.device}` : s.file_name }, s.file_name === c.snapshot_save && "In snapshot")}</div>
+        <div class="copy">${copyLine({ ...s, device: s.device ? `${s.file_name} · ${s.device}` : s.file_name }, s.file_name === c.snapshot_save && "In snapshot",
+          s.last_synced ? `Synced ${shortStamp(s.last_synced)} <span class="dim">(${ago(s.last_synced)})</span>` : "Never synced")}</div>
         <div class="st-actions"><button class="pill use" data-keep-save="${esc(s.path)}" data-rom="${c.rom_id}" ${blockedBy(reason)}>Keep this save</button></div>
       </div>`).join("");
   const keepAll = c.snapshot_save ? `<button class="pill" data-keep-save="" data-rom="${c.rom_id}">Keep all</button>` : "";
@@ -786,7 +789,8 @@ function addLocalDialog(g, { rom, kind, file, emu }, reopen) {
   ]);
 }
 
-function closeModal() { $("#modal-root").innerHTML = ""; }
+// the periodic reload pauses while a dialog is open, so catch up as it closes
+function closeModal() { $("#modal-root").innerHTML = ""; load(); }
 
 // POSTs JSON and returns the reply, or throws an Error worded for the user: the server's detail, else the HTTP status.
 async function call(url, body) {
@@ -1711,7 +1715,21 @@ async function openOnboarding() {
 // A file blocked by its twin in the platform or core folder is settled on its Needs You card, not here
 const twinOf = (source) => state.duplicates.find((d) => d.copies.some((c) => c.path.endsWith(`/${fix.note.platform}/${source}`)));
 const LAYOUT_FIX_TIP = "Moves every file of this kind in the platform at once. Move files by hand if you need more control.";
-const fix = { note: null, layout: "core", core: "", moves: null, busy: false, error: "" };
+const fix = { note: null, layout: "core", core: "", moves: null, contents: [], busy: false, error: "" };
+
+const FOLDER_ICON = glyph("M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2");
+const FILE_ICON = glyph("M14 3v4a1 1 0 0 0 1 1h4", "M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z");
+
+// `paths` are relative to the folder being listed; a trailing slash marks a folder
+function folderListing(paths, key) {
+  const folders = paths.filter((p) => p.indexOf("/") === p.length - 1).map((folder) => {
+    const inside = paths.filter((p) => p.startsWith(folder) && p !== folder).map((p) => p.slice(folder.length));
+    const summary = `<summary><span class="chev">▶</span>${FOLDER_ICON}${esc(folder.slice(0, -1))}<span class="n">${plural(inside.filter((p) => !p.endsWith("/")).length, "file")}</span></summary>`;
+    return tree("", key + folder, false, summary, () => folderListing(inside, key + folder));
+  });
+  const files = paths.filter((p) => !p.includes("/")).map((name) => `<div class="fv-file">${FILE_ICON}<span>${esc(name)}</span></div>`);
+  return folders.join("") + files.join("");
+}
 
 function renderLayoutFix() {
   const { note } = fix, saves = note.kind === "save";
@@ -1722,12 +1740,15 @@ function renderLayoutFix() {
   const what = `Resolve mixed ${note.kind}s by picking an organization scheme. During the migration, files will be backed up, moved and then re-synced to RomM and the sync database.${saves ? "" : " The core a save state belongs to will be read from the file."}`;
   const moving = fix.moves?.filter((m) => m.target) ?? [];
   const rows = (fix.moves ?? []).map((m) => `<div class="maprow"><div class="l"><span>${esc(m.source)}</span></div><span class="arrow">${m.target ? "→" : ""}</span>
-      <div class="r">${m.target ? `<span>${esc(m.target)}</span>` : ""}${m.why ? `<span class="tag ${m.target ? "info" : "warn"}">${esc(m.target ? m.why : `Stays: ${m.why}`)}</span>` : ""}${!m.target && twinOf(m.source) ? `<button class="pill" data-fix-twin="${esc(m.source)}">Choose which to keep</button>` : ""}</div></div>`).join("");
+      <div class="r">${m.target ? `<span>${esc(m.target)}</span>` : ""}${m.why ? `<span class="tag ${m.target ? "info" : "warn"}">${esc(m.target ? m.why : `Stays: ${m.why}`)}</span>` : ""}${!m.target && twinOf(m.source) ? `<button class="pill" data-fix-twin="${esc(m.source)}">Choose which to keep</button>` : ""}<button class="pill" data-fix-delete="${esc(m.source)}">Delete</button></div></div>`).join("");
+  const key = `fix:${note.kind}/${note.platform}/`;
+  const folderView = fix.contents.length ? tree("folder-view", key, false, `<summary><span class="chev">▶</span>Folder View<span class="n">/${esc(note.platform)}</span></summary>`, () => folderListing(fix.contents, key)) : "";
   modal(`<div class="setup layout-fix"><div class="modal-head" style="grid-template-columns:1fr auto"><div><h3>Fix /${esc(note.platform)} ${note.kind}s</h3>
       <div class="meta">${what}</div></div>
       <button class="pill close">Close</button></div>
     ${seg}${picker}
     <div class="fix-moves">${fix.moves ? rows || `<p class="dim">Nothing to move.</p>` : `<p class="dim">Building the preview…</p>`}</div>
+    ${folderView}
     ${fix.error ? `<p class="hazard">${esc(fix.error)}</p>` : ""}
     <div class="step-actions"><button class="pill use" data-fix-apply ${moving.length && !fix.busy ? "" : "disabled"}>${fix.busy ? "Moving…" : `Move ${plural(moving.length, "file")}`}</button></div></div>`, "wide");
 }
@@ -1736,12 +1757,12 @@ const fixBody = () => ({ kind: fix.note.kind, platform: fix.note.platform, layou
 
 async function previewLayoutFix() {
   fix.moves = null; fix.error = ""; renderLayoutFix();
-  try { fix.moves = (await call("/api/library-structure/preview", fixBody())).moves; } catch (error) { fix.error = error.message; }
+  try { ({ moves: fix.moves, contents: fix.contents } = await call("/api/library-structure/preview", fixBody())); } catch (error) { fix.error = error.message; }
   if ($(".layout-fix")) renderLayoutFix();
 }
 
 function openLayoutFix(note) {
-  Object.assign(fix, { note, layout: "core", core: note.cores[0], moves: null, busy: false, error: "" });
+  Object.assign(fix, { note, layout: "core", core: note.cores[0], moves: null, contents: [], busy: false, error: "" });
   const root = $("#modal-root");
   root.onclick = async (e) => {
     if (!$(".layout-fix")) return;
@@ -1753,6 +1774,14 @@ function openLayoutFix(note) {
       root.onclick = root.onchange = null;
       return openGroup(needsGroups().find((g) => g.library.includes(duplicate)).key);
     }
+    const doomed = t.closest("[data-fix-delete]")?.dataset.fixDelete;
+    if (doomed) return confirmAction(`Delete <strong>${esc(doomed)}</strong>? It will be removed from every synced device, along with its RomM copy, if it has its own. A backup is kept.`, async () => {
+      let reply;
+      try { reply = await call("/api/library-structure/delete", { ...fixBody(), source: doomed }); } catch (error) { return toast(error.message); }
+      toast(reply.message);
+      await load();
+      previewLayoutFix();
+    });
     const layout = t.closest("[data-layout]");
     if (layout) { fix.layout = layout.dataset.layout; return previewLayoutFix(); }
     if (t.closest("[data-fix-apply]")) {
@@ -1762,7 +1791,6 @@ function openLayoutFix(note) {
       if (!reply) return renderLayoutFix();
       root.onclick = root.onchange = null;
       closeModal();
-      await load();
       toast(reply.message);
     }
   };

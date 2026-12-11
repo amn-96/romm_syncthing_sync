@@ -42,6 +42,9 @@ Gaming Devices (RetroArch, etc.)
     + (Optional and Separate) Backup Location
 ```
 
+# Quickstart
+Download `docker-compose.yml`, `.env.example`, and `platform_mapping.yaml` to a directory of your choice. Rename `.env.example` to `.env` and set `env_file: .env` in the compose file (it works as written too). The compose file pulls the latest image and should not need other edits; everything is configured in `.env`.
+
 ## Supported Folder Structures
 I wrote this mainly for my uses, so it's probably not taking every possible folder structure into account. It supports two specific settings in RetroArch's `Saving` menu.
 
@@ -68,9 +71,6 @@ Saves and states can also share one parent folder (`ALL_SYNC_FOLDER`). Either wa
 See the [Configuration Guide](CONFIGURATION_GUIDE.md#sync-folder-layouts) for the single vs separate parent layouts and [possible incompatibilities](CONFIGURATION_GUIDE.md#possible-incompatibilities).
 
 The implicit assumption is that the game files (ROMs, with one M) on your device are *already* the same files as the ROMs in your RomM library. Set up your RomM library before trying to run this app. If your platform folder names differ from RomM's, see [Platform mapping](CONFIGURATION_GUIDE.md#platform-mapping).
-
-# Quickstart
-Download `docker-compose.yml`, `.env.example`, and `platform_mapping.yaml` to a directory of your choice. Rename `.env.example` to `.env` and set `env_file: .env` in the compose file (it works as written too). The compose file pulls the latest image and should not need other edits; everything is configured in `.env`.
 
 ## Default configuration
 By default the app runs in `watch` mode: a full sync at startup, then incremental syncs 60 seconds after file activity stops, plus a check of RomM for changes made on its side every 30 minutes. The Web UI is on port 8080 and the history database lives in `DATA_DIR`.

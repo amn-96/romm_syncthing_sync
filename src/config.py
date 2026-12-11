@@ -25,7 +25,7 @@ METADATA_FILE_FILTERS = [
 ]
 
 # Files that sometimes land next to saves (thumbnails, notes, backups) but are never saves. Archives (zip, 7z) are not listed: some systems save as one.
-IGNORED_EXTENSIONS = {".txt", ".log", ".md", ".nfo", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".bak", ".tmp"}
+IGNORED_EXTENSIONS = {".txt", ".log", ".md", ".nfo", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".bak", ".tmp", ".opts"}
 
 
 class Config:

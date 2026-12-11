@@ -242,7 +242,6 @@ class SyncOrchestrator:
                 continue
             games.append(game)
 
-        self.engine.negotiate(games)
         if progress:
             progress.games_to_pull(len(games))
         for game in games:
@@ -312,8 +311,6 @@ class SyncOrchestrator:
             # Step 1: Fetch current ROMM state
             logger.info(f"[FULLSYNC] Fetching ROMM data for {len(matched_games)} games")
             self._fetch_romm_data(matched_games)
-            if self.engine:
-                self.engine.negotiate(matched_games)
 
             # Step 2: Push local to ROMM
             logger.info(f"[FULLSYNC] Syncing local data to ROMM for {len(matched_games)} games")
@@ -397,8 +394,6 @@ class SyncOrchestrator:
 
             # Fetch current ROMM state
             self._fetch_romm_data(games_to_sync)
-            if self.engine:
-                self.engine.negotiate(games_to_sync)
 
             # Step 3: Push local to ROMM
             successful, failed = self._push_local_to_romm(games_to_sync, force=self.app_cfg.FORCE_PUSH_SYNC, engine=self.engine)
