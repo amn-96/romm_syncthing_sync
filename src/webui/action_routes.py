@@ -10,9 +10,9 @@ from loguru import logger
 from ..conflict_resolution import LayoutUnavailable
 from ..store import KEY
 from ..sync_orchestrator import SYNC_LOCK
-from ..layout_migration import plan_migration
+from ..layout_migration import conflicted, plan_migration
 from ..syncthing_setup import subdirs
-from .schemas import (AddLocalRequest, FileKey, LayoutFixRequest, LibraryDuplicateRequest, Message, Ok, ResolveRequest, SaveChoiceRequest, SnapshotConflictRequest,
+from .schemas import (AddLocalRequest, FileKey, LayoutDeleteRequest, LayoutFixRequest, LibraryDuplicateRequest, Message, Ok, ResolveRequest, SaveChoiceRequest, SnapshotConflictRequest,
                       SyncthingKeepCurrentRequest, SyncthingResolveRequest, errors)
 from ..text import plural
 from .views import FEATURE_NOTICES, PUSH_ONLY, WebContext
@@ -162,16 +162,39 @@ def action_router(ctx: WebContext) -> APIRouter:
             raise HTTPException(404, f"There's no {body.platform} folder in the {body.kind}s folder.")
         return root / body.platform
 
-    @router.post("/library-structure/preview", responses=errors(400, 404))
-    def preview_layout_fix(body: LayoutFixRequest) -> dict:
-        """What a library structure fix would move, and what it would leave, with why. Changes nothing."""
-        folder = platform_dir(body)
+    def planned_moves(body: LayoutFixRequest, folder: Path) -> list:
         try:
-            moves = plan_migration(body.kind, folder, body.layout, body.core_folder)
+            return plan_migration(body.kind, folder, body.layout, body.core_folder)
         except ValueError as error:
             raise HTTPException(400, str(error))
-        return {"moves": [{"source": str(m.source.relative_to(folder)), "target": str(m.target.relative_to(folder)) if m.target else None,
-                           "why": m.why} for m in moves]}
+
+    @router.post("/library-structure/preview", responses=errors(400, 404))
+    def preview_layout_fix(body: LayoutFixRequest) -> dict:
+        """What a library structure fix would move, and what it would leave, with why, plus the platform folder's contents. Changes nothing."""
+        folder = platform_dir(body)
+        moves = [{"source": str(m.source.relative_to(folder)), "target": str(m.target.relative_to(folder)) if m.target else None,
+                  "why": m.why} for m in planned_moves(body, folder)]
+        contents = sorted(((p.relative_to(folder), p.is_dir()) for p in folder.rglob("*")), key=lambda entry: entry[0].as_posix().lower())
+        return {"moves": moves, "contents": [path.as_posix() + "/" * is_dir for path, is_dir in contents
+                                             if not any(part.startswith(".") for part in path.parts)]}
+
+    @router.post("/library-structure/delete", responses=errors(400, 404, 409, 500))
+    def delete_layout_file(body: LayoutDeleteRequest) -> Message:
+        """Delete one file a library structure preview lists, from the sync folder and RomM. Both copies are backed up first."""
+        folder = platform_dir(body)
+        require_writable()
+        with SYNC_LOCK:
+            path = next((m.source for m in planned_moves(body, folder) if str(m.source.relative_to(folder)) == body.source), None)
+            if path is None:
+                raise HTTPException(404, f"{body.source} isn't part of this fix. It may already be gone.")
+            if path.name in conflicted(path.parent):
+                raise HTTPException(409, "It has a Syncthing conflict copy. Resolve that under Needs You first.")
+            try:
+                conflicts.delete_file(path)
+            except (OSError, requests.RequestException) as error:
+                logger.error(f"Could not delete {path}: {error}")
+                raise HTTPException(500, f"Couldn't delete {path.name}: {engine.failure_text(error)}")
+        return Message(message=f"Backed up and deleted {body.source}.")
 
     @router.post("/library-structure/fix", responses=errors(400, 404, 409, 500))
     def fix_layout(body: LayoutFixRequest) -> dict:

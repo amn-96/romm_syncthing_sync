@@ -54,7 +54,6 @@ class SaveFile:
     id: int | None = None
     emulator: str | None = None  # core folder the file sits in; None if directly in the platform folder
     content_hash: str | None = None  # RomM copies only (md5). Null for saves RomM could not hash
-    slot: str | None = None  # RomM copies only. Only slotted saves can be paired by /api/sync/negotiate
     size: int | None = None  # RomM copies only
     snapshot_id: int | None = None  # RomM copies only: the snapshot that holds this copy
 
@@ -178,7 +177,6 @@ class Game:
                                          id=s['id'],
                                          emulator=s['emulator'],
                                          content_hash=s.get('content_hash'),
-                                         slot=s.get('slot'),
                                          size=s.get('file_size_bytes')) for s in rows]
 
     def fetch_romm_states(self):

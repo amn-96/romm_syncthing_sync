@@ -44,15 +44,9 @@ In two-way mode, romm_sync automates what is safe and asks you about the rest:
 - **A RomM-only file is not downloaded over a different file.** If the path is taken, the file is not downloaded and you are asked.
 - **Backups when you resolve.** A pull overwrites without a backup because the local file was unchanged. When you resolve something, the copy being replaced is saved to `DATA_DIR/backups` first. Force push is the exception (see [Push-only and force push](#push-only-and-force-push)).
 
-### How RomM helps decide
+### Devices in RomM
 
-For saves RomM holds in a slot, RomM's `/api/sync/negotiate` is also used to cross-check the baseline. A save is a **Conflict** when:
-
-- RomM reports a conflict;
-- the local file changed and RomM says the save should be downloaded;
-- RomM's copy changed and RomM says the save should be uploaded.
-
-If the request fails (RomM older than 5.x), a warning is logged and the baseline decides alone. States are not covered by negotiate and rely on the baseline alone (section 6).
+With `SYNCTHING_URL` set, each upload is credited to the Syncthing device that last changed the file, registered in RomM under its Syncthing name (platform `syncthing`, hostname = Syncthing device ID). A snapshot takes one device, so it goes to whoever changed its newest file. Without Syncthing, or when it can't tell who changed a file, the upload is credited to a device named `romm_sync`.
 
 ### How Syncthing conflicts are found
 
@@ -116,7 +110,7 @@ A RomM-only file is listed here when it cannot be downloaded:
 - `No <core> core folder in <platform>`: the file has an emulator but there is no matching core folder.
 - `<path> already exists and is a different save`: the destination is taken by a different file. Often an older Grout upload whose cleaned-up name matches your current save.
 
-**Add to Local** downloads it flat into the platform folder (**Content Dir Only**) or into a core folder (**Content Dir + Core**, created if needed). A choice is disabled when its destination exists. **Delete from RomM** removes the file from RomM after backing it up, and is the only deletion romm_sync ever makes in RomM. It needs a token with `assets.write`. Use it for a copy the sync folder has moved past.
+**Add to Local** downloads it flat into the platform folder (**Content Dir Only**) or into a core folder (**Content Dir + Core**, created if needed). A choice is disabled when its destination exists. **Delete from RomM** removes the file from RomM after backing it up. romm_sync only deletes in RomM when you ask it to (here, or by deleting a file in a Library Structure fix) or when a fix re-files a save under its core. It needs a token with `assets.write`. Use it for a copy the sync folder has moved past.
 
 ### Syncthing conflict copy
 

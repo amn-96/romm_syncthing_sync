@@ -13,6 +13,7 @@ from .layout_migration import plan_migration, screenshot
 from .library_classes import LibraryScanner
 from .request_errors import describe_rejection
 from .snapshots import Plan, snapshot_extras
+from .store import KEY
 from .two_way_sync import TwoWaySync, file_md5, iso, local_copy, romm_fields
 
 
@@ -131,6 +132,7 @@ class ConflictResolution:
         """Games syncing as snapshots that have more than one save file in the sync folder, minus those kept as they are.
         `snapshot_save` is the one the snapshot holds (the others sync per file), or None when that is not known and the game is not syncing."""
         store, saves = self.sync.store, {}
+        synced_at = store.last_synced()
         for row in store.library():
             if row["kind"] == "save" and row["local_path"] and row["status"] != "blocked":
                 saves.setdefault(row["rom_id"], []).append(row)
@@ -140,7 +142,7 @@ class ConflictResolution:
             names = sorted(row["file_name"] for row in rows)
             if len(rows) > 1 and (stored := store.channel(rom_id)) and kept.get(str(rom_id)) != names:
                 choices.append({"rom_id": rom_id, "platform_id": rows[0]["platform_id"], "snapshot_save": stored["save_name"] if stored["save_name"] in names else None,
-                                "saves": [{"file_name": row["file_name"], "path": row["local_path"], "modified_at": row["local_mtime"],
+                                "saves": [{"file_name": row["file_name"], "path": row["local_path"], "last_synced": synced_at.get(tuple(row[c] for c in KEY)),
                                            "size_bytes": row["local_size"], "device": row["local_device"]} for row in rows]})
         return choices
 
@@ -265,6 +267,23 @@ class ConflictResolution:
             self._backup(0, path.name, path.read_bytes())
             path.unlink()
         logger.info(f"Kept {keep} over {len(others)} duplicate(s) in other folders")
+
+    def delete_file(self, path: Path) -> None:
+        """Delete a sync-folder file and a state's screenshot, backing both up. Its RomM copy goes too, or the next sync would bring
+        the file back, unless another local file is paired with that copy."""
+        rows = self.sync.store.library()
+        row = next((r for r in rows if r["local_path"] == str(path)), None)
+        if row:
+            shared = any(r["local_path"] != str(path) and (r["kind"], r["romm_file_id"]) == (row["kind"], row["romm_file_id"]) for r in rows)
+            if row["romm_file_id"] and not shared:
+                self.delete_from_romm(row)
+            else:
+                self.sync.store.delete_library_row(row)
+        for doomed in (path, screenshot(path)):
+            if doomed.exists():
+                backup_path = self._backup(row["rom_id"] if row else 0, doomed.name, doomed.read_bytes())
+                doomed.unlink()
+                logger.info(f"Deleted {doomed} (backup: {backup_path.name})")
 
     def resolve_syncthing_conflict(self, conflict_path: Path, original_path: Path, keep: str) -> None:
         """keep "original" or "conflict" copy; the other one moves to the backup folder. A state's screenshot copy follows the same choice."""

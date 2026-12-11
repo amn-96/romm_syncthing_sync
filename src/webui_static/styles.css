@@ -1010,6 +1010,16 @@ body:has(#modal-root > *) { overflow: hidden; }
 .fix-moves .maprow { font-size: 14px; }
 .fix-moves .maprow .r { color: var(--text-dim); }
 .fix-moves .maprow .r span:first-child { overflow-wrap: anywhere; }
+.fix-moves .pill { padding: 2px 12px; }
+.folder-view { margin-bottom: 12px; }
+.folder-view > .tree-body { max-height: 30vh; overflow-y: auto; }
+.folder-view .tree-body { padding-left: 22px; }
+.folder-view details.tree + details.tree { margin-top: 0; }
+.folder-view details.tree > summary, details.tree.folder-view > summary { padding: 4px 10px; font-size: 14px; border-radius: 8px; }
+.folder-view details.tree > summary { font-weight: 500; }
+.folder-view details.tree > summary .chev, details.tree.folder-view > summary .chev { width: 12px; text-align: center; font-size: 10px; }
+.folder-view .glyph { width: 15px; height: 15px; flex-shrink: 0; color: var(--text-faint); }
+.fv-file { display: flex; align-items: center; gap: 10px; padding: 3px 10px 3px 32px; font-size: 13px; color: var(--text-dim); overflow-wrap: anywhere; }
 .info-list li .pill { margin-left: 8px; padding: 2px 12px; }
 
 /* --- onboarding motion: steps slide in, chips cascade, layout paths re-flow, the fill shimmers then ticks in row by row --- */

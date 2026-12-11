@@ -31,6 +31,7 @@ Every action backs up whatever it replaces or removes. All of them are POST with
 - `blocked`: POST /api/blocked/add-local to place it, or POST /api/blocked/delete-romm when the sync-folder copy has moved past it.
 - Syncthing conflict copy: POST /api/syncthing-conflicts/resolve with its `path` and `keep` set to `original` or `conflict`.
 - Same file in a platform folder and a core folder (`duplicates` in /api/state): POST /api/library-duplicates/resolve with `keep` set to the path to keep; the other copies are backed up and removed.
+- Library structure fix: POST /api/library-structure/preview lists the files; /fix moves them; /delete with one `source` from the preview backs that file up and removes it, in the sync folder and in RomM.
 - A snapshot game with several save files (`save_choices` in /api/state): POST /api/save-choices/resolve with `keep` set to the path of the save to keep (the others are backed up and removed, in the sync folder and in RomM), or `null` to keep them all syncing as they do. `null` needs a known `snapshot_save`; without one the game is not syncing until a save is kept.
 
 Recommend a choice to the user before you change anything: these actions change their save files.

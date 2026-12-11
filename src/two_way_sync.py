@@ -60,50 +60,25 @@ class TwoWaySync:
         self.store = store
         self.cfg = cfg
         self.user = cfg.ROMM_CREDENTIALS
-        self.resolver = resolver
+        self.resolver = self.user.resolver = resolver
         self.snapshots = SnapshotSync(self, cfg)
         self.writable = not cfg.PUSH_ONLY
         self.written: dict[Path, int] = {}  # path -> mtime_ns right after our own write
-        self.negotiated: dict[tuple[int, str], dict] = {}  # (rom_id, slot) -> RomM's operation for the save in that slot
         self.romm_hashes: dict[tuple[str, int, str], str] = {}  # (kind, romm file id, romm_stamp) -> md5, for this process
         self.touched_rom_ids: set[int] = set()
-        self.session_ids: list[int] = []
         self.run_id: int | None = None
 
     # region runs
     def begin_run(self, trigger: str) -> None:
         self.run_id = self.store.start_run(trigger)
-        self.negotiated.clear()
         self.touched_rom_ids.clear()
         self.snapshots.begin_run()
 
     def finish_run(self, checked: int, errors: int) -> None:
         self.store.finish_run(self.run_id, checked, errors)
-        for session_id in self.session_ids:
-            self.user.complete_sync_session(session_id)
-        self.session_ids.clear()
     # endregion
 
     # region decisions
-    def negotiate(self, games: list[Game]) -> None:
-        """Ask RomM about every save it holds in a slot; only slotted saves can be paired. States aren't covered by RomM's negotiate."""
-        client_saves = [{"rom_id": game.romm_id, "file_name": local.path.name, "slot": romm.slot, "emulator": romm.emulator,
-                         "content_hash": file_md5(local.path), "updated_at": local.modified_at.isoformat(),
-                         "file_size_bytes": local.path.stat().st_size}
-                        for game in games for local in game.local_save_files
-                        if (romm := paired_romm(local, game.romm_save_files)) and romm.slot]
-        if not client_saves:
-            return
-        try:
-            negotiation = self.user.negotiate_saves(client_saves)
-        except requests.HTTPError as error:  # RomM older than 5.x has no device sync, so only the history DB decides conflicts
-            logger.warning(f"RomM negotiate unavailable: {error}")
-            return
-        self.session_ids.append(negotiation["session_id"])
-        # RomM pairs by slot, answers with its own row's file_name, and adds ops for slots it wasn't asked about
-        asked = {(save["rom_id"], save["slot"]) for save in client_saves}
-        self.negotiated = {(op["rom_id"], op["slot"]): op for op in negotiation["operations"] if (op["rom_id"], op["slot"]) in asked}
-
     def romm_hash(self, rom_id: int, kind: str, romm: SaveFile | SaveState) -> str:
         """md5 of RomM's copy. RomM hashes saves, and states from 5.5 on. An unhashed state (older RomM) takes the hash we
         recorded for the same updated_at, and only otherwise the hash of a download."""
@@ -122,9 +97,6 @@ class TwoWaySync:
         """"conflict" (both sides changed since the last sync), "pull" (only RomM changed), "push" (only the local copy
         changed), "differs" (different content and no sync history to say which side is right) or None.
         Changes are content changes (md5), never mtimes, which a device can get wrong."""
-        negotiated_action = self.negotiated.get((rom_id, romm.slot), {}).get("action") if kind == "save" else None
-        if negotiated_action == "conflict":
-            return "conflict"
         local_hash = file_md5(local.path)
         baseline = self.store.baseline(rom_id, kind, local.path.name, local.emulator or "")
         romm_hash = self.romm_hash(rom_id, kind, romm)
@@ -141,8 +113,7 @@ class TwoWaySync:
             romm_changed = romm_hash != baseline["romm_hash"]
         else:  # baselines recorded before states were hashed
             romm_changed = romm_stamp(romm.modified_at) != romm_stamp(datetime.fromisoformat(baseline["romm_updated_at"]))
-        if (local_changed and romm_changed) or (local_changed and negotiated_action == "download") \
-                or (romm_changed and negotiated_action == "upload"):
+        if local_changed and romm_changed:
             return "conflict"
         if romm_changed:
             return "pull"

@@ -240,9 +240,11 @@ class SnapshotSync:
 
     def send(self, manifest: dict, plan: Plan) -> requests.Response:
         """Push without any file first; RomM lists the hashes it lacks, and only those travel."""
-        response = self.user.push_snapshot(manifest, {})
+        # RomM takes one device per snapshot: credit whoever changed the newest file
+        device_id = self.user.device_id(max(plan.paths, key=lambda path: path.stat().st_mtime, default=None))
+        response = self.user.push_snapshot(manifest, {}, device_id)
         if response.status_code == 400 and "missing" in response.json():
-            response = self.user.push_snapshot(manifest, plan.upload_parts(response.json()["missing"]))
+            response = self.user.push_snapshot(manifest, plan.upload_parts(response.json()["missing"]), device_id)
         return response
 
     def sync(self, game: Game, plan: Plan) -> bool:
