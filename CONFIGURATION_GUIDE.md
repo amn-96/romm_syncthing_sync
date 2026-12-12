@@ -134,11 +134,11 @@ Recommended: sort **states** by core, and keep **saves** flat in the platform fo
 
 **`SYNC_MODE`** (default `watch`)
 - "watch" (default): Runs a full sync when starting the container, then incremental afterward based on changes to files in the sync folders.
-- "periodic": runs the full sync between your local library and RomM library every `SYNC_INTERVAL_SECONDS`.
+- "periodic" (**deprecated since v3.0**, to be removed in a future release; it logs a warning at startup): runs the full sync between your local library and RomM library every `SYNC_INTERVAL_SECONDS`.
    - Simpler but if you have a large library, syncs may take a while because it queries the RomM API for every single save and state you have.
    - I have about 40 different games synced with 1 save and a couple states each, running on the same machine as the instance, and a full sync with no changes takes ~20 seconds.
 
-The default is the incremental sync. I generally recommend using the incremental sync and don't thoroughly test the periodic. I may remove the periodic option entirely at a later date.
+Use the incremental sync (`watch`). The periodic mode is no longer tested and will be removed in a future release.
 
 ## Optional variables
 - `WATCHDOG_DELAY_SECONDS` (`watch` mode only)
@@ -207,7 +207,7 @@ A tip that really helped me is that RomM allows you to map your *local* director
 
 Open `http://<host>:8080` (`WEBUI_PORT`). It shows the last sync, files that changed on both sides ("Needs you"), both libraries, and a per-game history. Resolving a conflict uploads the sync-folder copy to RomM or overwrites the sync-folder copy with RomM's; the losing copy is saved in `DATA_DIR/backups` first. A screenshot tour is in [WEBUI.md](docs/WEBUI.md).
 
-- **Push-only vs two-way.** Sync folders mounted `:ro` (or `PUSH_ONLY=true`) keep the app push-only: it pushes local files to RomM exactly as before, never writes to the sync folders, and "Keep RomM copy" is disabled. Drop `:ro` to also pull RomM-side changes into the sync folders, and to download saves and states that exist only in RomM (for example from RomM's web player). A download never overwrites an existing file: if its path is taken by a different save, or the matching core folder doesn't exist, it is listed in "Needs you" instead.
+- **Push-only vs two-way.** Sync folders mounted `:ro` (or `PUSH_ONLY=true`) keep the app push-only: it pushes locally changed files to RomM, never writes to the sync folders, and "Keep RomM copy" is disabled. A file changed on the RomM side is held as a conflict, since the app cannot pull it; "Keep local copy" overwrites RomM, or copy RomM's file over yourself. Drop `:ro` to also pull RomM-side changes into the sync folders, and to download saves and states that exist only in RomM (for example from RomM's web player). A download never overwrites an existing file: if its path is taken by a different save, or the matching core folder doesn't exist, it is listed in "Needs you" instead.
 - **History.** `DATA_DIR/romm_sync.db` (SQLite) records every push, pull and resolution. A conflict means the file changed locally and in RomM since the last recorded sync; a file that exists on both sides with no history is baselined silently when the contents match, and otherwise held in "Needs you" as "Differs, no sync history" for a one-time pick (push-only mode still uses modified time, as before).
 - **Device names.** Set `SYNCTHING_URL` and `SYNCTHING_API_KEY` to show which device last changed a file (GET requests to Syncthing only). Syncthing `*.sync-conflict-*` files appear in "Needs you".
 - **Login.** Set `WEBUI_USERNAME`, `WEBUI_PASSWORD` and `WEBUI_API_KEY` to protect the UI and API; see [Optional variables](#optional-variables).

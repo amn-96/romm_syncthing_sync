@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from ..cores import RETROARCH_FOLDERS
 from ..request_errors import describe_request_error
 from ..two_way_sync import local_name
-from ..syncthing_setup import ESDE_FOLDERS, FOLDER_NAME, PROFILES, RECOMMENDED_LAYOUT, SyncthingSetup, init_library, place_anchors
+from ..syncthing_setup import ESDE_FOLDERS, FOLDER_NAME, PROFILES, RECOMMENDED_LAYOUT, SyncthingSetup, init_library, is_server_only, place_anchors
 from .schemas import errors
 from ..text import plural
 from .views import PUSH_ONLY, WebContext
@@ -36,6 +36,12 @@ class Assignment(BaseModel):
     url: str = ""  # the device's own Syncthing; with api_key, apply also accepts the shares there
     api_key: str = ""
     versioning: bool = True  # with url and api_key: keep DEVICE_VERSIONING on every planned share on the device
+    folders: dict[str, str] = {}  # kind -> the device's own folder, for a firmware with none of its own (RetroArch 1:1)
+
+    def device_profile(self) -> dict:
+        """The firmware's profile, with the folders the user gave where it has none."""
+        profile = PROFILES[self.profile]
+        return {**profile, "base": {kind: base or self.folders.get(kind, "").strip() or None for kind, base in profile["base"].items()}}
 
 
 class InfoRequest(Credentials):
@@ -78,13 +84,19 @@ def setup_router(ctx: WebContext) -> APIRouter:
         onboarded = {p.lower() for p in ctx.store.kv_get("onboarded_platforms") or []}
         return aliases | onboarded | {row["local_platform"].lower() for row in ctx.store.library() if row["local_platform"]}
 
-    def device_key(device: str, api_key: str) -> str:
-        """The key typed in, else the one saved for this device. Saved keys never go back to the browser."""
-        return api_key or (ctx.store.kv_get("device_credentials") or {}).get(device, {}).get("api_key", "")
+    def stored_key(url: str, api_key: str, owner_url: str, owner_key: str) -> str:
+        """The key typed in, else the stored one, but only for the URL it belongs to so a request can't aim it elsewhere."""
+        return api_key or (owner_key if url.rstrip("/") == owner_url.rstrip("/") else "")
+
+    def device_key(device: str, url: str, api_key: str) -> str:
+        """Saved keys never go back to the browser."""
+        saved = (ctx.store.kv_get("device_credentials") or {}).get(device, {})
+        return stored_key(url, api_key, saved.get("url", ""), saved.get("api_key", ""))
 
     def connect(body: Credentials) -> tuple[SyncthingSetup, dict]:
         try:
-            setup = SyncthingSetup(body.url or cfg.SYNCTHING_URL, body.api_key or cfg.SYNCTHING_API_KEY)
+            url = body.url or cfg.SYNCTHING_URL
+            setup = SyncthingSetup(url, stored_key(url, body.api_key, cfg.SYNCTHING_URL, cfg.SYNCTHING_API_KEY))
             return setup, setup.snapshot()
         except ValueError as error:
             raise HTTPException(400, str(error))
@@ -113,7 +125,10 @@ def setup_router(ctx: WebContext) -> APIRouter:
             for kind in ("save", "state"):
                 for row in getattr(ctx.user, f"{kind}s").get():  # file_path: users/<user>/<kind>s/<platform fs_slug>/<rom id>[/<emulator>]
                     emulator = row["emulator"]
-                    files.get(row["file_path"].split("/")[3], []).append({
+                    path_parts = row["file_path"].split("/")
+                    if len(path_parts) < 4:
+                        continue
+                    files.get(path_parts[3], []).append({
                         "kind": kind, "name": local_name(SimpleNamespace(emulator=emulator, path=Path(row["file_name"]))),
                         "core": emulator and RETROARCH_FOLDERS.get(emulator, emulator), "rom_id": row["rom_id"]})
             ids = [p["id"] for p in platforms if files[p["fs_slug"]]]
@@ -130,7 +145,7 @@ def setup_router(ctx: WebContext) -> APIRouter:
         return {"romm": romm, "esde": [{"folder": f, "name": f} for f in ESDE_FOLDERS],
                 "roots": {kind: bool(root) for kind, root in local_roots.items()}}
 
-    @router.post("/init-library", responses=errors(400, 409))
+    @router.post("/init-library", responses=errors(400, 409, 500))
     def init(body: InitLibraryRequest) -> dict:
         """Create the chosen platform folders under the saves and states roots, so the Syncthing setup has folders to share."""
         if not ctx.engine.writable:
@@ -139,7 +154,16 @@ def setup_router(ctx: WebContext) -> APIRouter:
             raise HTTPException(400, "Pick at least one platform.")
         if not all(FOLDER_NAME.match(p) for p in body.platforms):
             raise HTTPException(400, "Folder names can only use letters, digits and . _ + -.")
-        created = init_library([root for root in local_roots.values() if root], body.platforms)
+        emptied = bool(ctx.store.kv_get("library_empty") and ctx.store.tracked_files())
+        try:
+            created = init_library([root for root in local_roots.values() if root], body.platforms)
+        except OSError as error:
+            logger.error(f"Could not create the library folders: {error}")
+            raise HTTPException(500, f"Couldn't create the folders: {ctx.engine.failure_text(error)} If the sync folders were deleted and recreated on the host, "
+                                     "restart the container so it attaches the new folders.")
+        if emptied:  # its baselines describe files that are gone
+            ctx.store.reset_history()
+            logger.info("Sync history reset: onboarding an emptied library")
         ctx.store.kv_set("library_empty", False)
         ctx.store.kv_set("onboarded_platforms", sorted({*(ctx.store.kv_get("onboarded_platforms") or []), *body.platforms}))
         logger.info(f"Library initialized with {plural(len(created), 'folder')}")
@@ -181,7 +205,7 @@ def setup_router(ctx: WebContext) -> APIRouter:
     def device_check(body: DeviceCheckRequest) -> dict:
         """Test a device's own Syncthing URL and API key: an authenticated status call, and that it is the device picked."""
         try:
-            my_id = SyncthingSetup(body.url, device_key(body.device, body.api_key))._call("GET", "/rest/system/status")["myID"]
+            my_id = SyncthingSetup(body.url, device_key(body.device, body.url, body.api_key))._call("GET", "/rest/system/status")["myID"]
         except ValueError as error:
             raise HTTPException(400, str(error))
         except requests.RequestException as error:
@@ -216,7 +240,7 @@ def setup_router(ctx: WebContext) -> APIRouter:
                 "server_dirs": {k: os.path.relpath(v, base) if v and base else v for k, v in body.roots.items()},
                 "root_shares": {kind: next((f["label"] for f in snap["folders"] if root and f["path"].rstrip("/") == root.rstrip("/")), None)
                                 for kind, root in body.roots.items()},
-                "device_bases": {a.device: PROFILES[a.profile]["base"] for a in body.assignments if a.profile in PROFILES}}
+                "device_bases": {a.device: a.device_profile()["base"] for a in body.assignments if a.profile in PROFILES}}
 
     @router.post("/apply", responses=errors(400, 409, 502))
     def apply(body: PlanRequest) -> dict:
@@ -237,15 +261,19 @@ def setup_router(ctx: WebContext) -> APIRouter:
         logger.info(f"Syncthing setup applied on the server. {plural(len(done), 'change')} made.")
         for change in done:
             logger.debug(change)
-        names, problems = {d["deviceID"]: d["name"] for d in snap["devices"]}, []
+        names, problems, notes = {d["deviceID"]: d["name"] for d in snap["devices"]}, [], []
         for a in body.assignments:
-            a.api_key = device_key(a.device, a.api_key)
-            if not (a.url and a.api_key and a.profile in PROFILES):
+            a.api_key = device_key(a.device, a.url, a.api_key)
+            if a.profile not in PROFILES:
                 continue
-            name = names.get(a.device, a.device[:7])
-            device = f"{name} ({PROFILES[a.profile]['short']})"
+            name, profile = names.get(a.device, a.device[:7]), a.device_profile()
+            notes += [f"Accept {u.label} on {name} as RetroArch's {u.kind}s folder."
+                      for u in units if a.device in u.devices and not profile["base"].get(u.kind) and not is_server_only(a.device)]
+            if not (a.url and a.api_key):
+                continue
+            device = f"{name} ({profile['short']})"
             try:  # one unreachable handheld must not hide what the server and the other devices got
-                accepted, skipped = SyncthingSetup(a.url, a.api_key).accept(units, snap["my_id"], a.device, PROFILES[a.profile], name,
+                accepted, skipped = SyncthingSetup(a.url, a.api_key).accept(units, snap["my_id"], a.device, profile, name,
                                                                                   {f["id"]: f["path"] for f in snap["folders"]}, a.versioning,
                                                                                   cfg.SYNCTHING_SYNC_FOLDER_GROUP)
             except requests.RequestException as error:
@@ -257,6 +285,6 @@ def setup_router(ctx: WebContext) -> APIRouter:
             for problem in skipped:
                 logger.warning(problem)
             done, problems = done + accepted, problems + skipped
-        return {"message": f"Sent {plural(len(done), 'change')} to Syncthing.", "done": done, "problems": problems}
+        return {"message": f"Sent {plural(len(done), 'change')} to Syncthing.", "done": done, "problems": problems, "notes": notes}
 
     return router

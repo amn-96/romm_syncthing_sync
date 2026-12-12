@@ -15,7 +15,7 @@ from ..syncthing_setup import subdirs
 from .schemas import (AddLocalRequest, FileKey, LayoutDeleteRequest, LayoutFixRequest, LibraryDuplicateRequest, Message, Ok, ResolveRequest, SaveChoiceRequest, SnapshotConflictRequest,
                       SyncthingKeepCurrentRequest, SyncthingResolveRequest, errors)
 from ..text import plural
-from .views import FEATURE_NOTICES, PUSH_ONLY, WebContext
+from .views import DISMISSIBLE_WARNINGS, FEATURE_NOTICES, PUSH_ONLY, WebContext
 
 
 def action_router(ctx: WebContext) -> APIRouter:
@@ -36,6 +36,8 @@ def action_router(ctx: WebContext) -> APIRouter:
     def require_writable(reason: str = PUSH_ONLY) -> None:
         if not engine.writable:
             raise HTTPException(409, reason)
+        if engine.degraded:
+            raise HTTPException(409, engine.degraded)
 
     @router.post("/conflicts/resolve", responses=errors(404, 409, 500))
     def resolve(body: ResolveRequest) -> Ok:
@@ -219,11 +221,28 @@ def action_router(ctx: WebContext) -> APIRouter:
         logger.info(f"Cleared {plural(len(orphans), 'file')} from the no-longer-in-RomM list")
         return Message(message=f"Cleared {plural(len(orphans), 'file')}.")
 
-    @router.post("/auth-warning/dismiss")
-    def dismiss_auth_warning() -> Ok:
-        """Hide the "dashboard is unauthenticated" card. The server info keeps a quiet note."""
-        store.kv_set("auth_warning_dismissed", True)
+    @router.post("/warnings/{warning}/dismiss", responses=errors(404))
+    def dismiss_warning(warning: str) -> Ok:
+        """Hide a warning card in Needs You. The server info keeps a quiet note."""
+        if warning not in DISMISSIBLE_WARNINGS:
+            raise HTTPException(404, f"No dismissible warning {warning!r}.")
+        store.kv_set("dismissed_warnings", [*(store.kv_get("dismissed_warnings") or []), warning])
         return Ok(ok=True)
+
+    @router.post("/actions/reset-ui-messages")
+    def reset_ui_messages() -> Message:
+        """Show every dismissed warning, feature notice and no-longer-in-RomM file again."""
+        store.kv_delete("dismissed_warnings", "dismissed_notices", "dismissed_orphans")
+        return Message(message="Dismissed messages will show again.")
+
+    @router.post("/actions/reset-history")
+    def reset_history() -> Message:
+        """Clear the sync history and re-learn it from the files on disk at the next sync. Files that differ from RomM's copy are listed in Needs You."""
+        with SYNC_LOCK:
+            tracked = store.tracked_files()
+            store.reset_history()
+        logger.info(f"Sync history reset: forgot baselines for {plural(tracked, 'file')}")
+        return Message(message=f"Sync history reset. The next sync re-learns {plural(tracked, 'file')}'s baselines from what's on disk.")
 
     @router.post("/feature-notices/{notice}/dismiss", responses=errors(404))
     def dismiss_feature_notice(notice: str) -> Ok:

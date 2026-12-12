@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 import os
 from pathlib import Path
 import math
@@ -8,9 +9,17 @@ import requests
 from requests.auth import HTTPBasicAuth
 from loguru import logger
 
+API_TIMEOUT = (10, 30)  # connect, read
+TRANSFER_TIMEOUT = (10, 120)  # connect, read: uploads and downloads of save files
+
 if TYPE_CHECKING:
     from src.games_class import SaveFile, SaveState
     from src.syncthing import SyncthingResolver
+
+
+def romm_stamp(updated_at: datetime) -> str:
+    # upload responses carry microseconds but later GETs return whole seconds, so compare at second precision
+    return updated_at.replace(microsecond=0).isoformat()
 
 
 class RommSaves:
@@ -26,8 +35,9 @@ class RommSaves:
         """GET the user's saves. Without arguments RomM returns all of them in one call."""
         url = f"{self.romm_user.url}/api/saves/"
         params = {key: value for key, value in {"rom_id": rom_id, "platform_id": platform_id}.items() if value is not None}
-        response = requests.get(url, params=params, **self.romm_user._auth_kwargs())
+        response = requests.get(url, params=params, timeout=API_TIMEOUT, **self.romm_user._auth_kwargs())
         logger.debug(f"GET {url} - {response.status_code}")
+        response.raise_for_status()
         return self.romm_user.without_own_channels(response.json())
 
     def add(self,
@@ -51,6 +61,7 @@ class RommSaves:
                 url,
                 params=params,
                 files=files,
+                timeout=TRANSFER_TIMEOUT,
                 **self.romm_user._auth_kwargs()
             )
             logger.debug(f"POST {url} - {response.status_code}")
@@ -84,6 +95,7 @@ class RommSaves:
                 url,
                 params={"device_id": self.romm_user.device_id(local_filepath)},
                 files=files,
+                timeout=TRANSFER_TIMEOUT,
                 **self.romm_user._auth_kwargs()
             )
             logger.debug(f"PUT {url} - {response.status_code}")
@@ -104,9 +116,9 @@ class RommStates:
         """GET the user's states. Without arguments RomM returns all of them in one call."""
         url = f"{self.romm_user.url}/api/states/"
         params = {key: value for key, value in {"rom_id": rom_id, "platform_id": platform_id}.items() if value is not None}
-        response = requests.get(url, params=params, **self.romm_user._auth_kwargs())
+        response = requests.get(url, params=params, timeout=API_TIMEOUT, **self.romm_user._auth_kwargs())
         logger.debug(f"GET {url} - {response.status_code}")
-
+        response.raise_for_status()
         return self.romm_user.without_own_channels(response.json())
 
     def add(self,
@@ -140,6 +152,7 @@ class RommStates:
                     url,
                     params={"rom_id": rom_id, 'emulator': emulator, "device_id": self.romm_user.device_id(local_filepath)},
                     files=files,
+                    timeout=TRANSFER_TIMEOUT,
                     **self.romm_user._auth_kwargs()
                 )
                 logger.debug(f"POST {url} - {response.status_code}")
@@ -183,6 +196,7 @@ class RommStates:
                     url,
                     params={"device_id": self.romm_user.device_id(local_filepath)},
                     files=files,
+                    timeout=TRANSFER_TIMEOUT,
                     **self.romm_user._auth_kwargs()
                 )
                 logger.debug(f"PUT {url} - {response.status_code}")
@@ -245,7 +259,7 @@ class RommUser:
         """Remember an upload response so fingerprint_changes() doesn't count our own write as another device's. Returns body."""
         if isinstance(body, dict) and isinstance(body.get("id"), int) and body.get("updated_at"):
             with self._own_lock:
-                self._own_updates[(kind, body["id"])] = body["updated_at"]
+                self._own_updates[(kind, body["id"])] = romm_stamp(datetime.fromisoformat(body["updated_at"]))
         return body
 
     def without_own_channels(self, rows: list[dict]) -> list[dict]:
@@ -254,7 +268,7 @@ class RommUser:
 
     def fingerprint(self) -> dict[tuple[str, int], str]:
         """{("saves"|"states", id): updated_at} for everything the user has in RomM. Two list requests, no disk access."""
-        return {(kind, row["id"]): row.get("updated_at") for kind, rows in (("saves", self.saves.get()), ("states", self.states.get()))
+        return {(kind, row["id"]): romm_stamp(datetime.fromisoformat(row["updated_at"])) for kind, rows in (("saves", self.saves.get()), ("states", self.states.get()))
                 for row in rows}
 
     def fingerprint_changes(self, before: dict, after: dict) -> set[tuple[str, int]]:
@@ -293,14 +307,14 @@ class RommUser:
 
     def download_content(self, kind: str, file_id: int) -> bytes:
         """File bytes of a RomM save or state. kind is "saves" or "states"."""
-        response = requests.get(f"{self.url}/api/{kind}/{file_id}/content", **self._auth_kwargs())
+        response = requests.get(f"{self.url}/api/{kind}/{file_id}/content", timeout=TRANSFER_TIMEOUT, **self._auth_kwargs())
         logger.debug(f"GET {response.url} - {response.status_code}")
         response.raise_for_status()
         return response.content
 
     def delete_content(self, kind: str, file_id: int) -> None:
         """Delete one RomM save or state. kind is "saves" or "states"."""
-        response = requests.post(f"{self.url}/api/{kind}/delete", json={kind: [file_id]}, **self._auth_kwargs())
+        response = requests.post(f"{self.url}/api/{kind}/delete", json={kind: [file_id]}, timeout=API_TIMEOUT, **self._auth_kwargs())
         logger.debug(f"POST {response.url} (id {file_id}) - {response.status_code}")
         response.raise_for_status()
         with self._own_lock:
@@ -312,7 +326,7 @@ class RommUser:
         hostname, name = (path and self.resolver and self.resolver.modifier(path)) or ("romm_sync", "romm_sync")
         if hostname not in self._device_ids:
             response = requests.post(f"{self.url}/api/devices", json={"name": name, "client": "romm_sync", "hostname": hostname,
-                                     "platform": "syncthing", "allow_existing": True}, **self._auth_kwargs())
+                                     "platform": "syncthing", "allow_existing": True}, timeout=API_TIMEOUT, **self._auth_kwargs())
             try:
                 response.raise_for_status()
             except requests.HTTPError as error:  # no device API, or a token without devices.write: upload without a device

@@ -51,7 +51,11 @@ PROFILES = {
               "base": {"save": "/mnt/SDCARD/Saves", "state": "/mnt/SDCARD/.userdata/shared"}},
 }
 RECOMMENDED_LAYOUT = {"save": "platform", "state": "core"}
-SERVER_ONLY = "server-only"  # an assignment with no device: its shares are created on the central Syncthing for devices added later
+SERVER_ONLY = "server-only"  # an assignment with no device: its shares are created on the central Syncthing for devices added later; extras are "server-only:2", ...
+
+
+def is_server_only(device: str) -> bool:
+    return device.split(":")[0] == SERVER_ONLY
 # Cores muOS ships per platform (the non-"extra" ones in its core.json, default first), as Pickles names the save folder.
 # Keys are platform map names.
 PICKLES_CORES = {
@@ -472,7 +476,7 @@ class SyncthingSetup:
                 chosen = a.get("platforms")
                 plats = [p for p in subdirs(root, known) if chosen is None or p in chosen] if root else []
                 entries = [((), 0, "")] if scope == "tree" else []  # (parts, slot, core)
-                device_name = "Server only" if device == SERVER_ONLY else names.get(device, device[:7])
+                device_name = ("Server" + (f" (Set {device.split(':')[1]})" if ':' in device else "")) if is_server_only(device) else names.get(device, device[:7])
                 for p in plats if scope != "tree" else []:
                     loose, cores_here = bool(sync_files(root / p)), sorted_cores(root / p)
                     empty = not loose and not cores_here
@@ -513,7 +517,7 @@ class SyncthingSetup:
                 used.add(existing["id"])
                 have = {d["deviceID"] for d in existing["devices"]}
                 unit.folder_id, unit.label = existing["id"], existing["label"]
-                unit.add_devices = [d for d in unit.devices if d not in have and d != SERVER_ONLY]
+                unit.add_devices = [d for d in unit.devices if d not in have and not is_server_only(d)]
                 unit.action = "share" if unit.add_devices else "ok"
             else:
                 # an extra share of the same folder is named for the core it feeds (GBA_MGBA_SAVES), not numbered
@@ -569,8 +573,11 @@ class SyncthingSetup:
         it by hand does. Syncthing pairs it with the server's offer whenever the two connect, so this can run before the offer arrives.
         A share the device already has, by id or by path, is left alone; `server_paths` (folder id -> server path) explains what holds a path.
         A new share gets the profile's ignore patterns before it first syncs.
-        With `versioning`, every planned share on the device, new or already there, gets DEVICE_VERSIONING unless it has versioning. Returns what was accepted, and what was skipped and why."""
+        With `versioning`, every planned share on the device, new or already there, gets DEVICE_VERSIONING unless it has versioning.
+        A share whose kind has no folder in the profile is left for the user. Returns what was accepted, and what was skipped and why."""
         snap = self.snapshot()
+        if snap["my_id"] != device_id:
+            return [], [f"Wrong device: that Syncthing is {snap['my_id'][:7]}, not {name}. Nothing was accepted there."]
         have_ids, have_paths = {f["id"]: f for f in snap["folders"]}, {storage_path(f["path"]): f for f in snap["folders"]}
         bases, ignore = profile["base"], profile.get("ignore")
         defaults, done, skipped = None, [], []
@@ -578,6 +585,10 @@ class SyncthingSetup:
             if device_id not in unit.devices:
                 continue
             if unit.folder_id in have_ids:
+                planned = bases.get(unit.kind) and device_id not in unit.unconfirmed and str(PurePosixPath(bases[unit.kind], unit.targets[device_id]))
+                if planned and storage_path(have_ids[unit.folder_id]["path"]) != planned:
+                    skipped.append(f"{name}: {unit.label} is already shared at {have_ids[unit.folder_id]['path']}, not at the planned {planned}. "
+                                   f"Move it on the device or remove it so the server can manage it.")
                 if versioning and versioned(have_ids[unit.folder_id], DEVICE_VERSIONING) is DEVICE_VERSIONING:
                     self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json={"versioning": DEVICE_VERSIONING})
                     done.append(f"Turned on file versioning for {unit.label} on {name}.")
@@ -585,8 +596,7 @@ class SyncthingSetup:
                     self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json={"group": group})
                     done.append(f"Added {unit.label} to folder group {group} on {name}.")
                 continue
-            if not bases.get(unit.kind):
-                skipped.append(f"{name}: skipped {unit.label}. No {unit.kind}s folder is known for this device.")
+            if not bases.get(unit.kind):  # RetroArch 1:1 with no folder given: apply tells the user to accept it on the device
                 continue
             if device_id in unit.unconfirmed:
                 skipped.append(f"{name}: skipped {unit.label}. Its folder name on this device is unknown.")
@@ -633,7 +643,7 @@ class SyncthingSetup:
         for unit in units:
             if unit.action == "create":
                 defaults = defaults or self._call("GET", "/rest/config/defaults/folder")
-                devices = [{"deviceID": d} for d in dict.fromkeys([my_id, *unit.devices]) if d != SERVER_ONLY]
+                devices = [{"deviceID": d} for d in dict.fromkeys([my_id, *unit.devices]) if not is_server_only(d)]
                 folder = {**defaults, "id": unit.folder_id, "label": unit.label, "path": unit.path, "type": "sendreceive", "devices": devices,
                           "versioning": versioned(defaults), "group": group}
                 local = local_roots[unit.kind].joinpath(*unit.parts) if unit.create else None

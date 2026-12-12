@@ -249,7 +249,7 @@ class Game:
             m = LocalRemoteMatch(local=savedata, romm=matched_romm, api_ops=api_ops)
             logger.debug(f"Checking...{savedata.path.name} (local: {m.local.modified_at}, romm: {m.romm.modified_at})")
 
-            if engine and engine.writable and not force:
+            if engine and not force:
                 verdict = engine.verdict(self.romm_id, sync_type, m.local, m.romm)
                 if verdict in ("conflict", "differs"):
                     explanation = "changed locally and in RomM" if verdict == "conflict" else "differs from RomM's copy and has no sync history"
@@ -263,7 +263,7 @@ class Game:
                 if verdict == "push":  # content changed since the last sync, whatever the mtime says
                     logger.debug(f"Updating {sync_type} in RomM: {m.local.path.name} (content changed)")
                     self._push(savedata, m.romm, api_ops, sync_type, engine)
-                    return
+                return
 
             if m.local.modified_at > m.romm.modified_at:
                 sync_this_file = True

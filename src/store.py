@@ -167,6 +167,23 @@ class Store:
     def kv_set(self, key: str, value) -> None:
         self._write("INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)", (key, json.dumps(value)))
 
+    def kv_delete(self, *keys: str) -> None:
+        with self._lock, self._db:
+            self._db.executemany("DELETE FROM kv WHERE key=?", [(key,) for key in keys])
+
+    def tracked_files(self) -> int:
+        """How many files the history holds a baseline for."""
+        return self._query(f"SELECT COUNT(*) AS n FROM (SELECT 1 FROM sync_events WHERE action IN ({BASELINE_ACTIONS}) AND success=1 "
+                           f"GROUP BY {', '.join(KEY)})")[0]["n"]
+
+    def reset_history(self) -> None:
+        """Forget every baseline, so the next sync learns them from what is on disk. Settings, device credentials and onboarding stay."""
+        self.kv_set("retired_channels", sorted(self.channel_ids()))  # RomM keeps the snapshot channels we made, and they stay ours
+        with self._lock, self._db:
+            for table in ("sync_events", "sync_runs", "library", "channels"):
+                self._db.execute(f"DELETE FROM {table}")
+        self.kv_delete("orphans", "unmatched", "ambiguous", "rom_sha1")
+
     def channel(self, rom_id: int) -> dict | None:
         """Our last snapshot push to the game's own channel."""
         rows = self._query("SELECT * FROM channels WHERE rom_id=?", (rom_id,))
