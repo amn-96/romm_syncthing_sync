@@ -17,3 +17,4 @@ So `sync_events` is not a log you can skip writing. Rules for any change:
 
 - Tests: `pytest -m "not live"` offline. `-m live` hits the RomM test user in `.env.test`; run it when touching RomM API calls.
 - Deploy is CI on push to `main` (`.forgejo/workflows/cicd.yml`).
+- Manual test instance: @docs/private/TESTING_SETUP.md

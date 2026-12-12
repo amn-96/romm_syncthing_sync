@@ -47,6 +47,8 @@ def initialize_romm_sync(engine: TwoWaySync | None = None):
         init_state = SyncOrchestrator(local_library=None, romm_server=None, engine=engine)  # full_sync builds both libraries
         init_state.full_sync(force_sync=app_cfg.FULL_INITIAL_SYNC == "force")
         srv, lcl = init_state.srv, init_state.lcl
+        if lcl is None:  # degraded: the sync was skipped before it built libraries, but the watchers still need them once the folders return
+            srv, lcl = SyncOrchestrator.build_libraries(app_cfg=app_cfg, unmatched_level="WARNING")
 
     return app_cfg, srv, lcl
 

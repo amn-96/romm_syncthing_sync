@@ -23,9 +23,17 @@ UPDATE_CHECK_SECONDS = 6 * 3600
 def read_router(ctx: WebContext) -> APIRouter:
     router = APIRouter(prefix="/api")
     cfg, store, engine = ctx.cfg, ctx.store, ctx.engine
-    # The web UI starts before the first sync, which can fill empty folders from RomM, so enumerate once here and keep the flag until onboarding
-    if cfg.SYNCTHING_CONFIGURATOR and not any(subdirs(d) for d in cfg.sync_dirs):
-        store.kv_set("library_empty", True)
+    # The flag stays until onboarding, because the first sync can fill empty folders from RomM. Files with a history that reappear (a mount restored) clear it.
+    def library_state() -> tuple[bool, int]:
+        """(onboarding is due, files the history remembers while the folders are empty)."""
+        tracked = store.tracked_files()
+        if not any(subdirs(d) for d in cfg.sync_dirs):
+            store.kv_set("library_empty", True)
+            return True, tracked
+        if tracked and store.kv_get("library_empty"):
+            store.kv_set("library_empty", False)
+        return bool(store.kv_get("library_empty")), 0
+    started_empty = library_state()[0]  # a library that was already empty at startup is seen through fresh mounts; one that emptied while running may be a stale mount, which only a restart fixes
     update_check: dict = {}  # the last check: when, and the version found (None if it failed)
 
     @router.get("/state", tags=["web UI"], response_class=Response,
@@ -36,9 +44,11 @@ def read_router(ctx: WebContext) -> APIRouter:
         games = ctx.games()
         filesystem = ctx.filesystem_state()
         unmatched = [game | {"files": files} for game in store.kv_get("unmatched") or [] if (files := [f for f in game["files"] if listed(f)])]
+        library_empty, remembered_files = library_state()
+        library_vanished = bool(remembered_files) and not started_empty
         body = json.dumps(jsonable_encoder({
-            "push_only": not engine.writable, "syncthing_configurator": cfg.SYNCTHING_CONFIGURATOR,
-            "library_empty": cfg.SYNCTHING_CONFIGURATOR and bool(store.kv_get("library_empty")), "sync_mode": cfg.SYNC_MODE, "unauthenticated": cfg.webui_open, "auth_warning_dismissed": bool(store.kv_get("auth_warning_dismissed")), "feature_notices": ctx.feature_notices(), "romm_url": cfg.ROMM_PUBLIC_URL, "user": ctx.romm_user, "platform_map": ctx.platform_map(),
+            "push_only": not engine.writable, "push_only_because": cfg.PUSH_ONLY_BECAUSE, "degraded": engine.degraded, "syncthing_env_credentials": bool(cfg.SYNCTHING_URL and cfg.SYNCTHING_API_KEY),
+            "library_empty": library_empty, "remembered_files": remembered_files, "library_vanished": library_vanished, "sync_mode": cfg.SYNC_MODE, "unauthenticated": cfg.webui_open, "dismissed_warnings": store.kv_get("dismissed_warnings") or [], "feature_notices": ctx.feature_notices(), "romm_url": cfg.ROMM_PUBLIC_URL, "user": ctx.romm_user, "platform_map": ctx.platform_map(),
             "server_info": {"sync_version": SYNC_VERSION, "config": ctx.sync_configuration()},
             "last_sync": ctx.last_sync(games), "recent": store.recent_moves(RECENT_GAMES), "games": games,
             "syncthing_conflicts": filesystem["syncthing_conflicts"],
@@ -64,7 +74,7 @@ def read_router(ctx: WebContext) -> APIRouter:
         links = {f"files.{s}": f"/api/games?status={s}" for s, n in counts.items() if n and s != "synced"}
         if syncthing_conflicts:
             links["syncthing_conflicts"] = "/api/syncthing-conflicts"
-        return StatusSummary(sync_version=SYNC_VERSION, sync_mode=cfg.SYNC_MODE, push_only=not engine.writable,
+        return StatusSummary(sync_version=SYNC_VERSION, sync_mode=cfg.SYNC_MODE, push_only=not engine.writable, degraded=engine.degraded,
                              last_sync=run and LastSync(**{k: run[k] for k in LastSync.model_fields}), games=len(tracked),
                              files=counts, syncthing_conflicts=syncthing_conflicts,
                              unmatched_games=len(store.kv_get("unmatched") or []), ambiguous_games=len(store.kv_get("ambiguous") or []),

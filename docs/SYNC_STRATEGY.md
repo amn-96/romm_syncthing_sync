@@ -180,7 +180,7 @@ Pushing a state also uploads its `.state.png` screenshot if present. A change to
 | Startup | On start (`FULL_INITIAL_SYNC`: `true` default, `false`, or `force`) | Pull pass, then push pass, over all games |
 | Watch (`SYNC_MODE=watch`, default) | After files in a sync folder stop changing for `WATCHDOG_DELAY_SECONDS` (default 60) | Syncs only the affected games |
 | Scheduled pull | Watch mode, two-way, every `PULL_INTERVAL_SECONDS` (default 1800) | Pull only. Catches RomM-side changes, which no file event can see. Skipped if RomM is unchanged, except every `FULL_PULL_INTERVAL_HOURS` (default 24) |
-| Periodic (`SYNC_MODE=periodic`) | Every `SYNC_INTERVAL_SECONDS` (default 1800) | A full sync |
+| Periodic (`SYNC_MODE=periodic`, deprecated) | Every `SYNC_INTERVAL_SECONDS` (default 1800) | A full sync |
 | Web UI | Rebuild library, Pull | Full sync, pull pass |
 
 A full sync pulls first so RomM-only files join the library before the push pass. One sync or UI action runs at a time; the rest wait. Syncthing's temp and conflict files, hidden files and files outside a platform or core folder are ignored. When romm_sync writes a file itself, the resulting file event is ignored, so a pull does not trigger a push.
@@ -205,7 +205,7 @@ Left unset, `ROMM_SNAPSHOTS` is off for a new install. An install whose games al
 
 ## Push-only and force push
 
-**Push-only** never writes, creates, renames or deletes anything in a sync folder: no pulls, no RomM-only downloads, no Keep RomM copy, Add to Local, or Syncthing copy actions. It still uploads to RomM. It also keeps the old modified-time rule: a different file is **pushed if the local mtime is newer than RomM's `updated_at`**, with no prompt and no backup. So saves made in RomM's web player can be overwritten by a local file with a newer date, and the Android bug above applies in full. Keep local copy still works.
+**Push-only** never writes, creates, renames or deletes anything in a sync folder: no pulls, no RomM-only downloads, no Keep RomM copy, Add to Local, or Syncthing copy actions. It still uploads to RomM, and decides by content like two-way mode (section 2): a file whose content changed locally is pushed, and an unchanged file is left alone whatever its date. Because it cannot pull, **any** change on the RomM side (a save from the web player, another device) holds that one file as a **Conflict**, even when the local copy did not change. Other files keep syncing, and snapshots keep pushing. Settle it with **Keep local copy**, which overwrites RomM (the old RomM copy is backed up first), or copy RomM's file into the sync folder yourself and re-baseline.
 
 **`FORCE_PUSH_SYNC=true`** (and `FULL_INITIAL_SYNC=force` for startup only) uploads every matched local file and overwrites RomM, including would-be conflicts. RomM's overwritten copy is not backed up. Leave it off unless the sync folders should be authoritative.
 
@@ -216,8 +216,7 @@ Left unset, `ROMM_SNAPSHOTS` is off for a new install. An install whose games al
 | Not pushed, game not listed | Platform folder not mapped, or the file name does not equal the ROM's file name. Look for "Could not match" in the log |
 | Not pushed, shows Conflict or Differs | Changed on both sides, or first time seen with differing content (section 2) |
 | Not pushed, status looks fine (two-way) | The new content never reached the server: the device's Syncthing missed it (same size, stale date). Reboot the device or rescan its folder |
-| Not pushed, status looks fine (push-only) | Local date is not newer than RomM's. Touch the file or use Keep local copy |
-| Overwritten by an older-looking local file | Push-only, or force push |
+| Overwritten by an older-looking local file | Force push, or Keep local copy |
 | Pulled and replaced my local file | Only RomM changed; the local file matched the baseline |
 | RomM save with a timestamp not downloaded | It is an echo of a file you already have (section 5). Check the game's history for `romm_echo` |
 | RomM save not downloaded | No core folder for its emulator, or the path is taken by a different file (section 3) |

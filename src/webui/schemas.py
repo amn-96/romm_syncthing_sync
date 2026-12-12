@@ -144,6 +144,7 @@ class StatusSummary(BaseModel):
     sync_version: str
     sync_mode: str
     push_only: bool
+    degraded: str | None = Field(description="Why syncing is halted, if it is")
     last_sync: LastSync | None
     games: int = Field(description="Tracked games")
     files: dict[str, int] = Field(description="File count per status")

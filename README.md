@@ -10,6 +10,8 @@
 
 A utility for syncing emulator save files across your gaming devices and backing them up to [RomM](https://romm.app/).
 
+[v3 Update](docs/v3_release.md): the Syncthing Share Wizard sets up your device shares for you. See [Syncthing setup](docs/SYNCTHING_SETUP.md) to get started.
+
 [v2 Update](docs/v2_migration.md) 11/11/2026: pulls from RomM and a WebUI for sync management!
 
 # Overview
@@ -21,7 +23,7 @@ If you have multiple handhelds and devices of various form factors whose saves a
 This all started when I set up Syncthing between my devices with RetroArch-based OSes (Android, muOS, Knulli, ...) and MinArch-based OSes (MinUI, NextUI). None of the folders lined up, which forced me into a tedious Syncthing folder setup. Doable, yes, but annoying. I had my RomM instance sitting right there and an opportunity to practice my Python for work, so here we are.
 
 ## What you'll need
-- A server or NAS of some kind that hosts a central file sync. I use and recommend Syncthing.
+- A server or NAS of some kind that hosts a central file sync. I use and recommend Syncthing. **New to Syncthing? The built-in [Share Wizard](docs/SYNCTHING_SETUP.md) creates the shares for your devices.**
 - A self-hosted instance of RomM that is accessible by the machine on which this app is deployed. **RomM 5.x is required** (device sync and `/content` downloads need it).
 - Docker to deploy the app.
 
@@ -89,11 +91,17 @@ STATE_SYNC_FOLDER=/path/to/states
 PLATFORM_MAP_FILE=./platform_mapping.yaml
 DATA_DIR=./romm_sync_data
 
+# Central Syncthing (recommended): the Share Wizard connects with these,
+# and the web UI shows which device changed each file
+SYNCTHING_URL=http://syncthing:8384
+SYNCTHING_API_KEY=your-syncthing-api-key
+
 # Web UI login (recommended)
 WEBUI_USERNAME=admin
 WEBUI_PASSWORD=a-strong-password
 WEBUI_API_KEY=output-of-openssl-rand-hex-32
 ```
+
 Generate the API key with `openssl rand -hex 32`. It lets scripts and agents call the API without the password. Set all three or none: romm_sync refuses to start with only some of them.
 See the [Configuration Guide](CONFIGURATION_GUIDE.md) for [RomM authentication](CONFIGURATION_GUIDE.md#romm-configuration), [sync modes](CONFIGURATION_GUIDE.md#sync-mode), and [all optional variables](CONFIGURATION_GUIDE.md#optional-variables).
 
@@ -120,7 +128,7 @@ Open `http://<host>:8080`. It shows the last sync, files that changed on both si
   </tr>
 </table>
 
-Below "Needs you", a "Last Synced" row shows the games whose files moved most recently. Under it, the sync overview lists every game once, by platform, with both sides in one row and the device that last changed each file. A search box finds games, files and platforms (by any name in your platform mapping, so `gba` or `mame` work). Files with an open issue are highlighted.
+Below "Needs you", a "Last Synced" row shows the games whose files moved most recently. Under it, the sync overview lists every game once, grouped by platform or status, with both sides in one row and the device that last changed each file. A search box finds games, files and platforms (by any name in your platform mapping, so `gba` or `mame` work). Files with an open issue are highlighted.
 
 ![Sync overview: every game grouped by platform, both sides in one row](docs/webgui-images/webgui_sync-overview.png)
 
@@ -149,10 +157,10 @@ This dashboard supports HTTP Basic Auth and an API key (see the [Configuration G
 With a two-way sync, this application now has the potential to *delete your saves*. Backups are always taken, placed in `/data/backup`, and no destructive operation is ever performed without user intervention, but please make your own backups and use Syncthing file versioning as cheap insurance. I am not responsible for anything you accidentally delete.
 
 ### Not affiliated with RomM
-romm_sync is an unofficial, independent companion for [RomM](https://romm.app). It is not affiliated with, endorsed by, or part of the RomM project. The RomM logo shown in the web UI links to your own RomM instance and is used unmodified under the [RomM brand guidelines](https://docs.romm.app/5.4.0/about/brand-guidelines/) to show that this tool integrates with RomM.
+romm_sync is an unofficial, independent companion for [RomM](https://romm.app). It is not affiliated with, endorsed by, or part of the RomM project. The RomM logo shown in the web UI's Tools menu links to your own RomM instance and is used unmodified under the [RomM brand guidelines](https://docs.romm.app/5.4.0/about/brand-guidelines/) to show that this tool integrates with RomM.
 
 ## This is *still* not a full RomM client
-It will pull saves to your Syncthing-managed library, but from there it's on you. This application is best for those who already have a working Syncthing setup and want to link it with RomM or also want to use their own clients like Grout and Argosy.
+It syncs saves between your Syncthing library and RomM, and the [Share Wizard](docs/SYNCTHING_SETUP.md) can set up Syncthing shares for your devices, whether you're starting fresh or already have a setup. It doesn't launch games or manage ROMs; use RomM or clients like Grout and Argosy for that.
 
 # Known Issues
 See [Known issues](CONFIGURATION_GUIDE.md#known-issues).

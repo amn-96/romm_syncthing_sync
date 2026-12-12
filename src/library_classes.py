@@ -245,7 +245,7 @@ class LocalLibrary:
     def platform_folders(self) -> set[str]:
         """Names of every platform folder in the sync folders, including ones with no games yet."""
         return {d.name for sync_dir in self.sync_folders if sync_dir.is_dir() for d in sync_dir.iterdir()
-                if d.is_dir() and not any(f in d.name for f in METADATA_FILE_FILTERS)}
+                if d.is_dir() and not d.name.startswith(".") and not any(f in d.name for f in METADATA_FILE_FILTERS)}
 
     def get_game(self, platform: str, game_name: str) -> Optional[Game]:
         """Get a game from the library by platform folder name and game name."""

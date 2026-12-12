@@ -17,7 +17,8 @@ function showTip(target) {
   if (target === tipTarget) return;
   hideTip();
   tipTarget = target;
-  tipEl.innerHTML = esc(target.dataset.tip).replace(/`([^`]+)`/g, "<code>$1</code>");
+  tipEl.innerHTML = esc(target.dataset.tip).replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   tipEl.classList.add("show");
   target.setAttribute("aria-describedby", tipEl.id);
   const anchor = target.getBoundingClientRect(), box = tipEl.getBoundingClientRect(), gap = 8;
@@ -29,7 +30,7 @@ function showTip(target) {
 const blockedBy = (reason) => (reason ? `aria-disabled="true" ${tip(reason, false)}` : "");
 const tipOf = (e) => e.target.closest?.("[data-tip]");
 document.addEventListener("pointerover", (e) => {
-  if (e.pointerType !== "mouse") return;
+  if (e.pointerType !== "mouse" || tipEl.contains(e.target)) return;
   const target = tipOf(e);
   target ? showTip(target) : hideTip();
 });
@@ -74,7 +75,7 @@ const conflictStamp = (iso) => { const at = new Date(iso);
 const shortStamp = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", ...(sheetLayout.matches && { hourCycle: "h23" }),
   year: new Date(iso).getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
 const kb = (b) => (b == null ? "unknown" : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.round(b / 1024)} KB`);
-const SYNC_MODE_NAMES = { watch: "Incremental", periodic: "Periodic" };
+const SYNC_MODE_NAMES = { watch: "Incremental", periodic: "Periodic (deprecated)" };
 const syncErrors = () => state.last_sync?.errors ?? 0;
 const plural = (n, word) => `${n} ${n === 1 ? word : word.replace(/y$/, "ie")}${n === 1 ? "" : "s"}`;
 
@@ -109,7 +110,7 @@ function renderHero() {
       <div class="hero-sub">
         ${ls ? `<span>Last sync <strong>${clock(ls.finished_at)}</strong> (${ago(ls.finished_at)})</span>
           ${errors ? "" : `<span class="errors-ok">0 Sync Errors</span>`}` : "<span>No sync has finished yet</span>"}
-        ${state.push_only ? `<span><strong>Push-only</strong>: nothing is written to the sync folders</span>` : ""}
+        ${state.push_only ? `<span><strong>Push-only</strong>: nothing is written to the sync folders${state.push_only_because ? ` (${esc(state.push_only_because)})` : ""}</span>` : ""}
       </div>
       ${listed.length ? `<details class="hero-toggle">
         <summary class="pill">${plural(listed.length, "change")}<span class="chev">▶</span></summary>
@@ -183,9 +184,11 @@ const FEATURE_NOTICES = {
       <code>ROMM_SYNC_CHANNEL_NAME="{your_awesome_name}"</code>.</p>`,
   },
 };
+const SHARE_WIZARD_NOTICE = "share-wizard-3.0.0";  // a FEATURE_NOTICES entry shown as the Tools coachmark, not as a card
 // A dismissable card atop Needs You: the title shares its line with Dismiss, so the body gets the full width
 const noticeCard = (cls, title, body, dismiss) => `<div class="notice ${cls}">
-  <div class="notice-head"><span>${title}</span><button class="pill" ${dismiss}>Dismiss</button></div>${body}</div>`;
+  <div class="notice-head"><span>${title}</span>${dismiss ? `<button class="pill" ${dismiss}>Dismiss</button>` : ""}</div>${body}</div>`;
+const warningDismissed = (id) => state.dismissed_warnings.includes(id);
 
 const LAYOUT_TIP = "Recommended: saves per platform (saves/gba/Game.srm), states per platform and core (states/gba/mGBA/Game.state1).";
 function renderNeedsYou() {
@@ -196,17 +199,30 @@ function renderNeedsYou() {
       ${orphans.map((o) => `<li><strong>${esc(o.file_name)}</strong> (ROM ${o.rom_id}), last synced ${ago(o.last_ts)}. The game was removed or re-added in RomM.</li>`).join("")}</ul>` : "";
   const structure = state.library_structure.length ? `<div class="sub-head" ${tip(LAYOUT_TIP)}>Library Structure</div><ul class="info-list">
       ${state.library_structure.map((n) => `<li>${n.platform ? `<strong>/${esc(n.platform)}</strong> ${n.kind}s: ` : ""}${esc(n.note)}${n.fix && !state.push_only ? ` <button class="pill" ${tip(LAYOUT_FIX_TIP, false)} data-fix-kind="${n.kind}" data-fix-platform="${esc(n.platform)}">Fix</button>` : ""}</li>`).join("")}</ul>` : "";
-  if (state.syncthing_configurator && state.library_empty) {
-    $("#needs-you").innerHTML = `<div class="section-head"><h2>Empty Library</h2></div>
+  if (state.library_empty) {
+    const onPurpose = state.library_vanished
+      ? `<p>If this was on purpose, please restart the app and use the “Get Started” onboarding steps to re-baseline your library. This will also reset the sync history.</p>
+        <p><strong>Before taking any further action</strong>, STOP THIS APP (<code>docker compose down</code> or <code>docker stop</code>). Restart it when ready.</p>`
+      : `<p>If this was on purpose, use “Get started” below to re-baseline your library from the contents of your RomM instance. This will also reset the sync history.</p>`;
+    const gone = state.remembered_files ? noticeCard("auth-warning", `${HAZARD}Your sync library folders are empty, but RomM-Syncthing-Sync remembers ${plural(state.remembered_files, "file")}.`,
+      `<p>Everything in your library is no longer visible to the app. Nothing has been deleted from RomM, and nothing will be overwritten.</p>
+      <p>If this was a mistake, check your file mounts in <code>compose.yaml</code> or the source folder itself. You may need to restart your Syncthing too.</p>${onPurpose}`) : "";
+    if (state.library_vanished) {
+      $("#needs-you").innerHTML = `<div class="section-head"><h2>Empty Library</h2></div>${gone}`;
+      return;
+    }
+    $("#needs-you").innerHTML = `<div class="section-head"><h2>Empty Library</h2></div>${gone}
       <div class="onboard-empty"><div><b>Your sync folders are empty.</b><p>Pick your platforms and a layout. Saves and states already in RomM are filled in,
         then the same setup shares the library with your devices through Syncthing.</p></div>
       <button class="pill use" data-onboard>Get started</button></div>`;
     return;
   }
-  const authWarning = state.unauthenticated && !state.auth_warning_dismissed ? noticeCard("auth-warning", `${HAZARD}The dashboard is unauthenticated!`,
-    "<p>Fill <code>WEBUI_USERNAME</code>, <code>WEBUI_PASSWORD</code> and <code>WEBUI_API_KEY</code> in <code>.env</code>.</p>", "data-dismiss-auth") : "";
-  const notices = state.feature_notices.map((id) => noticeCard("", FEATURE_NOTICES[id].title, FEATURE_NOTICES[id].body, `data-dismiss-notice="${id}"`)).join("");
-  $("#needs-you").innerHTML = head + notices + authWarning +
+  const authWarning = state.unauthenticated && !warningDismissed("unauthenticated") ? noticeCard("auth-warning", `${HAZARD}The dashboard is unauthenticated!`,
+    "<p>Fill <code>WEBUI_USERNAME</code>, <code>WEBUI_PASSWORD</code> and <code>WEBUI_API_KEY</code> in <code>.env</code>.</p>", `data-dismiss-warning="unauthenticated"`) : "";
+  const periodicWarning = state.sync_mode === "periodic" && !warningDismissed("periodic_deprecated") ? noticeCard("auth-warning", `${HAZARD}Periodic sync is deprecated`,
+    "<p>It will be removed in a future release. Set <code>SYNC_MODE=watch</code> (the default) in <code>.env</code> for incremental sync.</p>", `data-dismiss-warning="periodic_deprecated"`) : "";
+  const notices = state.feature_notices.filter((id) => id !== SHARE_WIZARD_NOTICE).map((id) => noticeCard("", FEATURE_NOTICES[id].title, FEATURE_NOTICES[id].body, `data-dismiss-notice="${id}"`)).join("");
+  $("#needs-you").innerHTML = head + notices + authWarning + periodicWarning +
     (groups.length ? `<div class="conflict-grid">${groups.map(groupCard).join("")}</div>` : "") +
     (groups.length ? "" : `<div class="empty-ok"><span class="pulse-dot"></span>Nothing to resolve. Both sides agree.</div>`) +
     structure + orphanList;
@@ -288,7 +304,10 @@ function fitRecent() {
 new ResizeObserver(fitRecent).observe($("#recent"));
 
 // --- Sync overview: every game once, both sides in one row, grouped by platform; a search box and filters narrow it ---
-const overview = { q: "", status: "all", plats: new Set() };
+const overview = { q: "", status: "all", plats: new Set(), group: "platform", sort: "name", dir: 1, platsOpen: true };
+const GROUPS = [["platform", "Platform"], ["status", "Status"], ["none", "None"]];
+const SORTS = [["name", "Name"], ["synced", "Synced"]];
+const TONE_GROUPS = [["crit", "Conflicts"], ["one", "One Side"], ["ok", "In Sync"]];
 const gameTone = (g) => (g.files.some(isOpen) ? "crit" : g.files.some((f) => !onDisk(g, f) || !f.romm) ? "one" : "ok");
 const TONES = { ok: ["ok", "In Sync", () => STATUS_ICONS.ok], crit: ["crit", "Conflict", () => STATUS_ICONS.crit], one: ["held", "One Side", () => SWAP] };
 const queryWords = () => overview.q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -317,47 +336,81 @@ function sideCell(g, side) {
 }
 // A search folds under its own keys, so the folders it opens close again once it is cleared.
 const foldKey = (path) => `${queryWords().length ? "ov-search" : "ov"}:${path}`;
+const lastSynced = (g) => g.files.map((f) => f.last_synced).filter(Boolean).sort().at(-1) ?? "";
 function gameTree(g, files) {
-  const [chip, label, icon] = TONES[gameTone(g)], last = g.files.map((f) => f.last_synced).filter(Boolean).sort().at(-1);
-  const summary = `<summary><span class="chev">▶</span><span class="game-line game-link" data-hist="${g.rom_id}">${img("mini-cover", cover(g.cover), true)}<span class="gname">${markQuery(g.name)}</span></span>
+  const [chip, label, icon] = TONES[gameTone(g)], last = lastSynced(g);
+  const platform = overview.group === "platform" ? "" : `<span class="ov-plat-tag">${esc(g.platform_name)}</span>`;
+  const summary = `<summary><span class="chev">▶</span><span class="game-line game-link" data-hist="${g.rom_id}">${img("mini-cover", cover(g.cover), true)}<span class="gname">${markQuery(g.name)}</span>${platform}</span>
     ${sideCell(g, "local")}${sideCell(g, "romm")}<span class="ov-when">${last ? agoShort(last) : ""}</span>
-    <span class="status-chip ${chip}" data-label="${label}">${icon()}<span class="chip-label">${label}</span></span></summary>`;
+    <span class="ov-cell"><span class="status-chip ${chip}" data-label="${label}">${icon()}<span class="chip-label">${label}</span></span></span></summary>`;
   return tree("sub", foldKey(`${g.platform_slug}/${g.rom_id}`), g.files.some(isOpen), summary, () => g.files.map((f) => fileRow(g, f, files.has(f.file_name))).join(""), files.size > 0 || undefined);
+}
+
+// "Never synced" sorts as the oldest
+const sortGames = (games) => games.sort(([a], [b]) => overview.dir * (overview.sort === "synced" ? lastSynced(a).localeCompare(lastSynced(b)) : a.name.localeCompare(b.name)));
+function overviewGroups(matched) {
+  if (overview.group === "none") return [[null, matched]];
+  if (overview.group === "status") return TONE_GROUPS.map(([tone, name]) => [{ key: `status:${tone}`, name, icon: "" }, matched.filter(([g]) => gameTone(g) === tone)]);
+  return byPlatform().map((p) => [{ key: p.slug, name: p.name, icon: platIcon(p.slug, true) }, matched.filter(([g]) => g.platform_slug === p.slug)]);
 }
 
 function renderOverview() {
   const box = $("#overview");
   if (!box.firstChild) buildOverview(box);
   const searching = queryWords().length > 0, counts = { all: 0, crit: 0, one: 0, ok: 0 };
-  const groups = byPlatform().map((p) => {
-    const matched = p.games.map((g) => [g, searching ? matchOf(g) : new Set()]).filter(([, files]) => files);
-    if (!overview.plats.size || overview.plats.has(p.slug)) matched.forEach(([g]) => { counts.all++; counts[gameTone(g)]++; });
-    return [p, matched.filter(([g]) => (!overview.plats.size || overview.plats.has(p.slug)) && (overview.status === "all" || gameTone(g) === overview.status))];
-  });
+  const matched = state.games.map((g) => [g, searching ? matchOf(g) : new Set()]).filter(([g, files]) => files && (!overview.plats.size || overview.plats.has(g.platform_slug)));
+  matched.forEach(([g]) => { counts.all++; counts[gameTone(g)]++; });
+  const shown = sortGames(matched.filter(([g]) => overview.status === "all" || gameTone(g) === overview.status));
   box.querySelectorAll("[data-ov-status]").forEach((b) => { b.classList.toggle("on", b.dataset.ovStatus === overview.status); b.querySelector(".n").textContent = counts[b.dataset.ovStatus]; });
+  box.querySelectorAll("[data-ov-group]").forEach((b) => b.classList.toggle("on", b.dataset.ovGroup === overview.group));
+  box.querySelectorAll("[data-ov-sort]").forEach((b) => b.classList.toggle("on", b.dataset.ovSort === overview.sort));
+  $("#ov-dir").textContent = overview.dir > 0 ? "↑" : "↓";
+  $("#ov-dir").dataset.tip = overview.sort === "synced" ? (overview.dir > 0 ? "Oldest first" : "Newest first") : overview.dir > 0 ? "A to Z" : "Z to A";
+  $("#ov-synced-head").classList.toggle("on", overview.sort === "synced");
+  $("#ov-synced-head .arr").textContent = overview.sort === "synced" ? (overview.dir > 0 ? "▲" : "▼") : "▲▼";
+  const active = overview.plats.size + (overview.status !== "all");
+  $("#ov-fcount").textContent = active || "";
+  $("[data-ov-filter]").classList.toggle("active", active > 0);
+  $("[data-ov-reset-filters]").hidden = !active;
+  $("#ov-plat-count").textContent = overview.plats.size ? `${overview.plats.size} of ${byPlatform().length}` : "All";
   $("#ov-chips").innerHTML = byPlatform().map((p) => `<button class="pill ov-chip ${overview.plats.has(p.slug) ? "on" : ""}" data-ov-plat="${p.slug}">${platIcon(p.slug, true)}${esc(p.name)}<span class="n">${p.games.length}</span></button>`).join("");
-  const shown = groups.filter(([, games]) => games.length);
-  $("#ov-list").innerHTML = shown.map(([p, games]) => tree("", foldKey(p.slug), games.some(([g]) => g.files.some(isOpen)),
-    `<summary><span class="chev">▶</span>${platIcon(p.slug, true)}${esc(p.name)}<span class="n">${plural(games.length, "game")}</span></summary>`,
-    () => games.map(([g, files]) => gameTree(g, files)).join(""), searching || undefined)).join("")
+  const groups = overviewGroups(shown).filter(([, games]) => games.length);
+  $("#ov-list").innerHTML = groups.map(([grp, games]) => !grp ? games.map(([g, files]) => gameTree(g, files)).join("")
+    : tree(overview.group === "status" ? "by-status" : "", foldKey(grp.key), games.some(([g]) => g.files.some(isOpen)),
+      `<summary><span class="chev">▶</span>${grp.icon}${esc(grp.name)}<span class="n">${plural(games.length, "game")}</span></summary>`,
+      () => games.map(([g, files]) => gameTree(g, files)).join(""), searching || undefined)).join("")
     || `<div class="ov-empty">${!state.games.length ? "No games tracked yet. They show here once a sync matches saves or states to RomM."
-      : `No games match${overview.q ? ` <b>${esc(overview.q)}</b>` : ""} with these filters. <button class="pill" data-ov-reset>Clear filters</button>`}</div>`;
-  $("#ov-foot").textContent = `${plural(shown.reduce((n, [, games]) => n + games.length, 0), "game")} of ${state.games.length}`;
+      : `No games match${overview.q ? ` <b>${esc(overview.q)}</b>` : ""} with these filters. <button class="pill" data-ov-reset>Reset search and filters</button>`}</div>`;
+  $("#ov-foot").textContent = `${plural(shown.length, "game")} of ${state.games.length}`;
   syncFolds();
 }
 
+const ovSeg = (attr, options) => `<div class="ov-seg">${options.map(([k, t]) => `<button data-${attr}="${k}">${t}</button>`).join("")}</div>`;
 function buildOverview(box) {
   box.innerHTML = `
-    <div class="ov-tools">
+    <div class="ov-top" id="ov-top">
       <label class="ov-search">${glyph("M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0", "M21 21l-6 -6")}
         <input id="ov-q" type="search" placeholder="Search games, files, or platforms" aria-label="Search games, files, or platforms" autocomplete="off" spellcheck="false" />
         <button class="ov-clear" data-ov-clear aria-label="Clear search">${glyph("M6 6l12 12", "M18 6l-12 12")}</button><kbd>/</kbd></label>
-      <div class="ov-seg">${[["all", "All"], ["crit", "Conflicts"], ["one", "One Side"]].map(([k, t]) => `<button data-ov-status="${k}">${t}<span class="n"></span></button>`).join("")}</div>
+      <div class="ov-arrange">
+        <span class="ov-ctl">Group ${ovSeg("ov-group", GROUPS)}</span>
+        <span class="ov-ctl">Sort ${ovSeg("ov-sort", SORTS)}<button class="ov-dir" id="ov-dir" data-ov-dir></button></span>
+      </div>
+      <div class="ov-filter-box">
+        <div class="ov-fhead">
+          <div class="ov-fstatus">${ovSeg("ov-status", [["all", "All"], ["crit", "Conflicts"], ["one", "One Side"]].map(([k, t]) => [k, `${t}<span class="n"></span>`]))}
+            <button class="pill ov-fclear" data-ov-reset-filters hidden>Clear</button></div>
+          <button class="ov-filter-pill" data-ov-filter aria-expanded="false" aria-label="Filter" data-tip="Filter">${glyph("M4 4h16v2.172a2 2 0 0 1 -.586 1.414l-4.414 4.414v7l-6 2v-8.5l-4.48 -4.928a2 2 0 0 1 -.52 -1.345v-2.227z")/* Tabler "filter" (MIT) */}<span class="fcount" id="ov-fcount"></span></button>
+        </div>
+        <div class="ov-plats ${overview.platsOpen ? "open" : ""}">
+          <button class="pill ov-plat-toggle" data-ov-plats aria-expanded="${overview.platsOpen}">Platforms<span class="n" id="ov-plat-count"></span></button>
+          <div class="ov-chips-wrap"><div class="ov-chips" id="ov-chips"></div></div></div>
+      </div>
     </div>
-    <div class="ov-chips" id="ov-chips"></div>
     <div class="panel ov-panel">
-      <div class="ov-head"><span class="ov-game-col"><button class="pill fold" data-fold><span class="chev">▶</span></button>Game</span>
-        <span><i class="ov-badge st"></i>Syncthing</span><span><i class="ov-badge rm"></i>RomM</span><span>Synced</span><span>Status</span></div>
+      <div class="ov-head"><span class="ov-game-col"><button class="pill fold" data-fold><span class="chev">▶</span></button></span>
+        <span><i class="ov-badge st"></i>Syncthing</span><span><i class="ov-badge rm"></i>RomM</span>
+        <span><button class="ov-sort-head" id="ov-synced-head" data-ov-sort="synced">Synced<span class="arr"></span></button></span><span>Status</span></div>
       <div id="ov-list"></div>
       <div class="ov-foot" id="ov-foot"></div>
     </div>`;
@@ -366,8 +419,22 @@ function buildOverview(box) {
   input.addEventListener("input", () => search(input.value.trim()));
   input.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); search(""); input.blur(); } });
   box.addEventListener("click", (e) => {
-    const t = e.target.closest("[data-ov-status],[data-ov-plat],[data-ov-clear],[data-ov-reset]");
+    const t = e.target.closest("[data-ov-status],[data-ov-plat],[data-ov-clear],[data-ov-reset],[data-ov-reset-filters],[data-ov-filter],[data-ov-plats],[data-ov-group],[data-ov-sort],[data-ov-dir]");
     if (!t) return;
+    if (t.hasAttribute("data-ov-filter")) return toggleFilter(t);
+    if (t.hasAttribute("data-ov-plats")) {
+      overview.platsOpen = !overview.platsOpen;
+      t.parentElement.classList.toggle("open", overview.platsOpen);
+      return t.setAttribute("aria-expanded", overview.platsOpen);
+    }
+    if (t.dataset.ovGroup) overview.group = t.dataset.ovGroup;
+    if (t.dataset.ovSort) {
+      // a second click on the active sort flips it; Synced starts newest first
+      overview.dir = overview.sort === t.dataset.ovSort ? -overview.dir : t.dataset.ovSort === "synced" ? -1 : 1;
+      overview.sort = t.dataset.ovSort;
+    }
+    if (t.hasAttribute("data-ov-dir")) overview.dir = -overview.dir;
+    if (t.hasAttribute("data-ov-reset-filters")) { overview.status = "all"; overview.plats.clear(); }
     if (t.dataset.ovStatus) overview.status = t.dataset.ovStatus;
     if (t.dataset.ovPlat) overview.plats.has(t.dataset.ovPlat) ? overview.plats.delete(t.dataset.ovPlat) : overview.plats.add(t.dataset.ovPlat);
     if (t.hasAttribute("data-ov-reset")) { overview.status = "all"; overview.plats.clear(); }
@@ -376,6 +443,17 @@ function buildOverview(box) {
   document.addEventListener("keydown", (e) => {
     if (e.key === "/" && !e.target.closest("input, textarea, select") && !$("#modal-root").innerHTML) { e.preventDefault(); input.focus(); }
   });
+}
+
+// the open box's size depends on the grid, so animate from the measured old size to the new one rather than in CSS
+function toggleFilter(pill) {
+  const box = pill.closest(".ov-filter-box"), before = box.getBoundingClientRect();
+  const open = $("#ov-top").classList.toggle("open");
+  pill.setAttribute("aria-expanded", open);
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const after = box.getBoundingClientRect();
+  box.animate([{ width: `${before.width}px`, height: `${before.height}px` }, { width: `${after.width}px`, height: `${after.height}px` }],
+    { duration: 380, easing: "cubic-bezier(0.32, 0.72, 0, 1)" });
 }
 
 function renderUnmatched() {
@@ -400,10 +478,6 @@ function renderBottom() {
     <span class="s-plats">${figure(byPlatform().length, "platform")}</span></span>
     <span class="stat-line"><span class="s-saves">${figure(ofKind("save"), "save")}</span>
     <span class="s-states">${figure(ofKind("state"), "state")}</span></span>`;
-  $("#bar-romm").href = state.romm_url;
-  const rommIcon = $("#bar-romm img");
-  rommIcon.onerror = () => { rommIcon.onerror = null; rommIcon.src = "isotipo.svg"; };  // RomM unreachable: the bundled copy
-  rommIcon.src = asset("assets/isotipo.svg");
 }
 
 // Once the hero card has scrolled away the bar becomes the action bar: the issue readout joins it.
@@ -414,11 +488,11 @@ function setActionBar(action) {
   const bar = $("#bottombar");
   if (bar.classList.contains("action") === action) return;
   bar.classList.toggle("action", action);
-  placeMenuPanel();
+  for (const [name, toggle] of Object.entries(PANELS)) placeMenuPanel($(`#${name}-panel`), $(toggle));
 }
-function placeMenuPanel(panel = $("#menu-panel")) {
+function placeMenuPanel(panel = $("#menu-panel"), toggle = $("#menu-toggle")) {
   panel.removeAttribute("style");
-  const button = $("#menu-toggle").getBoundingClientRect();
+  const button = toggle.getBoundingClientRect();
   Object.assign(panel.style, sheetLayout.matches
     ? { bottom: `${innerHeight - $("#bottombar").getBoundingClientRect().top}px` }
     : { top: `${button.bottom + 10}px`, right: `${document.documentElement.clientWidth - button.right}px` });
@@ -890,12 +964,11 @@ function renderMenu() {
     ${stat(`RomM library: ${lib.roms.toLocaleString()} ROMs`, `${(lib.size_bytes / 2 ** 30).toFixed(0)} GB`, "separated")}
     <div class="menu-label">Maintenance</div>
     ${update.newer ? `<a class="menu-note update-note" href="${esc(update.release_url)}" target="_blank" rel="noopener">${updateLine()}</a>` : ""}
-    <div id="prune-slot"><button class="pill menu-action" data-action="prune">Prune backups</button></div>
     <button class="pill menu-action" data-action="rebuild-library">Rebuild romm_syncthing_sync library</button>
-    <button class="pill menu-action" data-action="pull" ${state.push_only ? "disabled" : ""}>Pull changes from RomM</button>
-    ${state.syncthing_configurator ? `<button class="pill menu-action" data-open="syncthing-setup">Automatic Central Syncthing Configuration</button>` : ""}
+    <div id="reset-slot"><button class="pill menu-action" data-action="confirm-reset-history">Re-baseline Sync DB</button></div>
+    <button class="pill menu-action" data-action="reset-ui-messages">Reset UI Messages</button>
     ${state.push_only ? `<div class="menu-note">Push-only: nothing is written to the sync folders.</div>` : ""}
-    ${state.unauthenticated && state.auth_warning_dismissed ? `<div class="menu-note auth-note">${HAZARD}WebUI is unauthenticated.</div>` : ""}
+    ${state.unauthenticated && warningDismissed("unauthenticated") ? `<div class="menu-note auth-note">${HAZARD}WebUI is unauthenticated.</div>` : ""}
     <div class="menu-disclaimer">Unofficial. Not affiliated with RomM.</div>`;
 }
 
@@ -914,44 +987,96 @@ async function runAction(button, action) {
   }
   await load();
   renderMenu();
+  renderTools();
   toast(message);
 }
 
-function setMenuOpen(open) {
-  $("#menu-panel").hidden = !open;
-  $("#menu-toggle").setAttribute("aria-expanded", String(open));
-  document.body.classList.toggle("menu-open", open);
+// Tools and Maintenance share the panel behaviour; opening one closes the other
+const PANELS = { menu: "#menu-toggle", tools: "#tools-toggle" };  // each panel is #<name>-panel
+function setPanelOpen(name, open) {
+  if (open) Object.keys(PANELS).filter((other) => other !== name).forEach((other) => setPanelOpen(other, false));
+  $(`#${name}-panel`).hidden = !open;
+  $(PANELS[name]).setAttribute("aria-expanded", String(open));
+  document.body.classList.toggle("menu-open", Object.keys(PANELS).some((n) => !$(`#${n}-panel`).hidden));
   if (open) {
-    $("#update-pop").hidden = true;
-    placeMenuPanel();
-    checkRomm();
+    $("#update-pop").hidden = $("#coach").hidden = true;
+    placeMenuPanel($(`#${name}-panel`), $(PANELS[name]));
   }
 }
+function setMenuOpen(open) {
+  setPanelOpen("menu", open);
+  if (open) checkRomm();
+}
+const closePanels = () => Object.keys(PANELS).forEach((name) => setPanelOpen(name, false));
 $("#menu-toggle").addEventListener("click", () => setMenuOpen($("#menu-panel").hidden));
+$("#tools-toggle").addEventListener("click", () => setPanelOpen("tools", $("#tools-panel").hidden));
 $("#menu-panel").addEventListener("toggle", (e) => (configOpen = e.target.open), true);
-$("#menu-panel").addEventListener("click", (e) => {
+
+const TOOL_GLYPHS = {
+  // Tabler Icons (MIT): "share", "cloud-download", "trash"
+  share: glyph("M3 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0", "M15 6a3 3 0 1 0 6 0a3 3 0 1 0 -6 0", "M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0", "M8.7 10.7l6.6 -3.4", "M8.7 13.3l6.6 3.4"),
+  pull: glyph("M19 18a3.5 3.5 0 0 0 0 -7h-1a5 4.5 0 0 0 -11 -2a4.6 4.4 0 0 0 -2.1 8.4", "M12 13l0 9", "M9 19l3 3l3 -3"),
+  prune: glyph("M4 7l16 0", "M10 11l0 6", "M14 11l0 6", "M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12", "M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3"),
+};
+const SHARE_WIZARD_PITCH = "Share your library with your handhelds. The wizard creates the Syncthing shares each device needs.";
+const toolRow = (attrs, icon, title, sub, extra = "") => `<button class="tool-row ${attrs.includes("data-action") ? "menu-action" : ""}" ${attrs}>
+  <span class="tool-ico ${icon === TOOL_GLYPHS.share ? "st" : ""}">${icon}</span><span>${title}<small>${sub}</small></span>${extra}</button>`;
+function renderTools() {
+  const isNew = state.feature_notices.includes(SHARE_WIZARD_NOTICE);
+  const b = state.backups;
+  const coach = $("#coach");
+  $("#tools-toggle").classList.toggle("new", isNew || !!coach.dataset.shown);
+  $("#tools-panel").innerHTML = `
+    <button class="menu-close" data-action="close" aria-label="Close"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
+    ${toolRow(`data-open="syncthing-setup"`, TOOL_GLYPHS.share, "Syncthing Share Wizard", "Automatically create Syncthing shares for your devices.", `<span class="new-badge">NEW</span>`)}
+    <a class="tool-row" href="${esc(state.romm_url)}" target="_blank" rel="noopener"><span class="tool-ico"><img src="${asset("assets/isotipo.svg")}" onerror="this.onerror=null;this.src='isotipo.svg'" alt="" /></span><span>Open RomM<small>Your RomM instance ↗</small></span></a>
+    ${toolRow(`data-action="pull" ${state.push_only ? "disabled" : ""}`, TOOL_GLYPHS.pull, "Pull from RomM", state.push_only ? "Off in push-only mode" : "Pull all changes from RomM now.")}
+    <div id="prune-slot">${toolRow(`data-action="prune"`, TOOL_GLYPHS.prune, "Prune backups", `${plural(b.count, "backup")}, ${kb(b.size_bytes)}`)}</div>`;
+  if (!isNew || coach.dataset.shown) return;
+  // the coachmark and the dot are for the first launch only: dismissed as soon as shown, the dot stays until the page reloads
+  coach.dataset.shown = "1";
+  call(`/api/feature-notices/${SHARE_WIZARD_NOTICE}/dismiss`, {});
+  coach.innerHTML = `<b><span class="new-badge">NEW</span>Syncthing Share Wizard</b>${SHARE_WIZARD_PITCH}<br><button class="pill">Got it</button>`;
+  coach.hidden = false;
+  placeMenuPanel(coach, $("#tools-toggle"));
+}
+$("#coach").addEventListener("click", (e) => { e.currentTarget.hidden = true; if (!e.target.closest("button")) setPanelOpen("tools", true); });
+
+function panelClick(e) {
   const button = e.target.closest("button");
   if (!button) return;
   if (button.dataset.open === "syncthing-setup") {
-    setMenuOpen(false);
+    closePanels();
     openSetup();
+    // with Syncthing set in .env there is nothing to fill in on Connect, so it runs straight away and stays only on a path error
+    if (state.syncthing_env_credentials) {
+      setup.skippedConnect = true;
+      setupNext();
+    }
   } else if (button.dataset.action === "prune") {
     const b = state.backups;
     $("#prune-slot").innerHTML = `<div class="menu-confirm">Delete all ${plural(b.count, "backup")} (${kb(b.size_bytes)})? This cannot be undone.
       <div class="confirm-actions"><button class="no">No</button><button class="yes" data-action="prune-backups">Yes</button></div></div>`;
+  } else if (button.dataset.action === "confirm-reset-history") {
+    $("#reset-slot").innerHTML = `<div class="menu-confirm">Forget the sync history and re-learn it from the files on disk? Files that differ from RomM's copy will need your decision.
+      <div class="confirm-actions"><button class="no">No</button><button class="yes" data-action="reset-history">Yes</button></div></div>`;
   } else if (button.classList.contains("no")) {
     renderMenu();
+    renderTools();
   } else if (button.dataset.action === "close") {
-    setMenuOpen(false);
+    closePanels();
   } else if (button.dataset.action) {
+    if (button.dataset.action === "reset-ui-messages") delete $("#coach").dataset.shown;
     runAction(button, button.dataset.action);
   }
-});
+}
+$("#menu-panel").addEventListener("click", panelClick);
+$("#tools-panel").addEventListener("click", panelClick);
 const sheetLayout = matchMedia("(max-width: 640px)");
 sheetLayout.addEventListener("change", () => setActionBar(lastAction));
 for (const type of ["touchmove", "wheel"]) {
   document.addEventListener(type, (e) => {
-    if (!sheetLayout.matches || e.touches?.length > 1) return;  // two fingers are a pinch-zoom, never a page drag
+    if ((e.type === "wheel" && !sheetLayout.matches) || e.touches?.length > 1) return;  // two fingers are a pinch-zoom, never a page drag
     const card = e.target.closest?.(".modal");
     if (card) {  // a swipe is let through only when a box under it (the card, a step pane, a core sheet) can scroll; otherwise it would drag the page behind
       const scrolls = (el) => el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY);
@@ -963,7 +1088,7 @@ for (const type of ["touchmove", "wheel"]) {
 }
 document.addEventListener("click", (e) => {
   const path = e.composedPath();  // the clicked button may already be replaced
-  if (![$("#menu-panel"), $("#menu-toggle"), $("#update-pop")].some((el) => path.includes(el))) setMenuOpen(false);
+  if (!["#menu-panel", "#menu-toggle", "#tools-panel", "#tools-toggle", "#update-pop", "#coach"].some((id) => path.includes($(id)))) closePanels();
 });
 
 function render() {
@@ -971,7 +1096,7 @@ function render() {
   for (const chip of [$("#push-only-chip"), $("#bar-push-only")]) {
     chip.hidden = !state.push_only;
     chip.textContent = "Push-only";
-    chip.dataset.tip = PUSH_ONLY_REASON;
+    chip.dataset.tip = state.push_only_because ? `On because ${state.push_only_because}. ${PUSH_ONLY_REASON}` : PUSH_ONLY_REASON;
     chip.tabIndex = 0;
   }
   renderHero();
@@ -981,6 +1106,7 @@ function render() {
   renderUnmatched();
   renderBottom();
   renderMenu();
+  renderTools();
 }
 
 let foldSync;
@@ -998,7 +1124,8 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("[data-clear-orphans]")) return post("/api/orphans/dismiss", {}, null, () => {});
   const notice = e.target.closest("[data-dismiss-notice]");
   if (notice) return post(`/api/feature-notices/${notice.dataset.dismissNotice}/dismiss`, {}, "Notice dismissed", () => {});
-  if (e.target.closest("[data-dismiss-auth]")) return post("/api/auth-warning/dismiss", {}, "Warning dismissed", () => {});
+  const warning = e.target.closest("[data-dismiss-warning]");
+  if (warning) return post(`/api/warnings/${warning.dataset.dismissWarning}/dismiss`, {}, "Warning dismissed", () => {});
   const fixButton = e.target.closest("[data-fix-kind]");
   if (fixButton) return openLayoutFix(state.library_structure.find((n) => n.kind === fixButton.dataset.fixKind && n.platform === fixButton.dataset.fixPlatform));
   const fold = e.target.closest("[data-fold]");
@@ -1027,15 +1154,15 @@ document.addEventListener("click", (e) => {
 document.addEventListener("keydown", (e) => e.key === "Escape" && ($(".confirm") ? $(".confirm").parentElement.remove() : $(".wizard") ? exitSetup() : closeModal()));
 
 const mark = $(".brand-mark");
-// docked in the action bar, the maintenance button shows the mark in place of its tools icon
+// the maintenance button: the mark's cog, without the controller
 const barMark = mark.cloneNode(true);
 barMark.setAttribute("class", "bar-mark");
 barMark.setAttribute("aria-hidden", "true");
 barMark.removeAttribute("role");
 barMark.querySelector("title").remove();  // it would replace the button's "Maintenance" tooltip
-// the button wears a gear in place of the sync loop, so it reads as settings and not as a second logo
 const GEAR_LOOP = `<g class="mark-loop"><g class="mark-sync"><path transform="rotate(0 32 32)" d="M20.61 4.5H43.39L42.36 7H21.64Z"/><path transform="rotate(225 32 32)" d="M20.61 4.5H43.39L42.36 7H21.64Z"/><path transform="rotate(270 32 32)" d="M20.61 4.5H43.39L42.36 7H21.64Z"/><path transform="rotate(315 32 32)" d="M20.61 4.5H43.39L42.36 7H21.64Z"/></g><g class="mark-romm"><path transform="rotate(45 32 32)" d="M20.61 4.5H43.39L42.36 7H21.64Z"/><path transform="rotate(90 32 32)" d="M20.61 4.5H43.39L42.36 7H21.64Z"/><path transform="rotate(135 32 32)" d="M20.61 4.5H43.39L42.36 7H21.64Z"/><path transform="rotate(180 32 32)" d="M20.61 4.5H43.39L42.36 7H21.64Z"/></g><g class="mark-tooth"><path transform="rotate(0 32 32)" d="M25.5 5.1L27.75 -1H36.25L38.5 5.1Z"/><path transform="rotate(45 32 32)" d="M25.5 5.1L27.75 -1H36.25L38.5 5.1Z"/><path transform="rotate(90 32 32)" d="M25.5 5.1L27.75 -1H36.25L38.5 5.1Z"/><path transform="rotate(135 32 32)" d="M25.5 5.1L27.75 -1H36.25L38.5 5.1Z"/><path transform="rotate(180 32 32)" d="M25.5 5.1L27.75 -1H36.25L38.5 5.1Z"/><path transform="rotate(225 32 32)" d="M25.5 5.1L27.75 -1H36.25L38.5 5.1Z"/><path transform="rotate(270 32 32)" d="M25.5 5.1L27.75 -1H36.25L38.5 5.1Z"/><path transform="rotate(315 32 32)" d="M25.5 5.1L27.75 -1H36.25L38.5 5.1Z"/></g></g>`;
 barMark.querySelector(".mark-loop").outerHTML = GEAR_LOOP;
+barMark.querySelector(".mark-ink").remove();  // the cog alone, so it reads as settings beside the Tools icon
 $("#menu-toggle").append(barMark);
 // desktop: the same mark leads the bar as the app's logo and scrolls to the top
 const brandMark = mark.cloneNode(true);
@@ -1046,7 +1173,7 @@ brandMark.querySelector("title").remove();
 $("#bar-brand").append(brandMark);
 $("#bar-brand").addEventListener("click", (e) => { e.preventDefault(); scrollTo({ top: 0, behavior: "smooth" }); });
 // a touch enters on press and leaves on release, so these cover both hover and touch-and-hold
-for (const el of [mark, $("#menu-toggle"), $("#bar-brand")]) {
+for (const el of [mark, $("#bar-brand")]) {
   for (const [type, spinning] of [["pointerenter", true], ["pointerleave", false], ["pointercancel", false]]) {
     el.addEventListener(type, () => el.classList.toggle("spinning", spinning));
   }
@@ -1118,7 +1245,7 @@ document.addEventListener("visibilitychange", refresh);
 const ACTION_NAMES = { create: "New share", share: "Add device", ok: "Already set" };
 const RECOMMENDED_LAYOUT = { save: "platform", state: "core" };
 const freshSetup = () => ({ fillOpen: new Set(), step: 0, onboarding: false, url: "", api_key: "", roots: { save: "", state: "" }, info: null, picks: {}, plan: null, remove: new Set(),
-  layout: { ...RECOMMENDED_LAYOUT }, platDev: null, coreMenu: null, filter: "all", q: "", error: "", problems: [], busy: false });
+  layout: { ...RECOMMENDED_LAYOUT }, platDev: null, coreMenu: null, filter: "all", q: "", error: "", problems: [], notes: [], busy: false });
 let setup = freshSetup();
 const onboard = { lists: null, source: "romm", picked: new Set(), pickedBy: {}, anchor: null, filled: false, fillShown: false };
 const onboardList = () => onboard.lists[onboard.source];
@@ -1155,7 +1282,7 @@ const setupCall = (path, body) => call(`/api/syncthing-setup/${path}`, body);
 
 const planBody = () => ({
   url: setup.url, api_key: setup.api_key, save_root: setup.roots.save, state_root: setup.roots.state, layout: setup.layout,
-  assignments: chosen().map(([device, p]) => ({ device, profile: p.profile, platforms: sliced(p.profile) ? [...p.platforms] : null, cores: p.cores, sources: p.sources, url: devUrl(device), api_key: p.api_key, versioning: p.versioning })),
+  assignments: chosen().map(([device, p]) => ({ device, profile: p.profile, platforms: sliced(p.profile) ? [...p.platforms] : null, cores: p.cores, sources: p.sources, url: devUrl(device), api_key: p.api_key, versioning: p.versioning, folders: p.profile === "retroarch_tree" ? p.folders : {} })),
   remove: [...setup.remove],
 });
 
@@ -1183,7 +1310,8 @@ function stepConnect() {
 }
 
 const DEVICE_CREDS_TIP = "(Optional) Provide your device's Syncthing access credentials to automatically accept and configure the share initiated from your central server.";
-const DEVICE_VERSIONING_TIP = "Only takes effect when the device's Syncthing URL and API key are filled in. Every share this setup gives the device then keeps 14 days of staggered file versions there; shares that already have versioning keep their own.";
+const RA_FOLDER_TIP = "From RetroArch's Settings → Directory. Leave blank to accept on the device.";
+const DEVICE_VERSIONING_TIP = "Turns on 14-day staggered [file versioning](https://docs.syncthing.net/users/versioning.html) in Syncthing if file versioning is disabled on the share. This has no effect without Syncthing credentials.";
 const API_KEY_TIP = 'In Syncthing, click "Actions" in the top right, then Settings. Copy the string in the "API Key" box and paste it here.';
 const HELP_ICON = glyph("M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0", "M12 17v.01", "M12 13.5a1.5 1.5 0 0 1 1 -1.5a2.6 2.6 0 1 0 -3 -4");
 const CHECK_ICON = glyph("M5 12l5 5l10 -10");
@@ -1194,27 +1322,31 @@ const devUrl = (id) => {
   const p = setup.picks[id], host = setup.info.devices.find((d) => d.id === id).lan_host;
   return p.url || (host ? `http://${host}:${guiPort(p.profile)}` : "");
 };
-const SERVER_ONLY = "server-only";  // matches syncthing_setup.SERVER_ONLY
-const SERVER_ONLY_NOTE = "No devices are paired with this Syncthing yet. Pick the shape your devices will take: the shares are created on the server now and can be shared to a device once it is paired.";
+const SERVER_ONLY = "server-only";  // matches syncthing_setup.SERVER_ONLY; extra rows are "server-only:2", ...
+const isServerOnly = (id) => id.split(":")[0] === SERVER_ONLY;
+const SERVER_ONLY_NOTE = "No devices are paired with this Syncthing instance.";
+const SERVER_SHARES_TIP = "Set up one share for saves and one for states by default. If you know you’ll be adding more devices, use the button below to make additional firmware-specific shares ahead of time.";
 function stepDevices() {
   const single = (setup.info.single_folder ? `<ul class="info-list"><li>${esc(setup.info.single_folder)}</li></ul>` : "")
-    + (setup.picks[SERVER_ONLY] ? `<p class="dim">${SERVER_ONLY_NOTE}</p>` : "");
+    + (setup.picks[SERVER_ONLY] ? `<p class="dim">${SERVER_ONLY_NOTE} ${helpIcon(SERVER_SHARES_TIP)}</p>` : "");
   const opts = (sel) => `<option value="">Firmware…</option>` + Object.entries(setup.info.profiles).map(([k, v]) => `<option value="${k}" ${k === sel ? "selected" : ""}>${esc(v.short)}</option>`).join("");
-  return single + `<div class="dev-rows">${setup.info.devices.map((d) => {
+  return single + `<div class="dev-rows ${setup.picks[SERVER_ONLY] ? "server-sets" : ""}">${setup.info.devices.map((d) => {
     const p = setup.picks[d.id];
-    return `<div class="dev-row ${p.on ? "on" : ""}"><label class="dev-name"><input type="checkbox" data-dev="${d.id}" ${p.on ? "checked" : ""} />
+    const remove = isServerOnly(d.id) && d.id !== SERVER_ONLY ? `<button class="dev-remove" data-rm-server="${d.id}" aria-label="Remove ${esc(d.name)}" ${tip("Remove this set", false)}>×</button>` : "<span></span>";
+    return `<div class="dev-item"><div class="dev-row ${p.on ? "on" : ""}"><label class="dev-name"><input type="checkbox" data-dev="${d.id}" ${p.on ? "checked" : ""} />
         <span><b>${esc(d.name)}</b><span class="dim"> · ${d.shares.length ? plural(d.shares.length, "share") : "no shares"}</span></span></label>
       <select data-fw="${d.id}" ${p.on ? "" : "disabled"}>${opts(p.profile)}</select>
-      ${p.on && d.id !== SERVER_ONLY ? `<div class="setup-grid dev-creds">
+      ${p.on && !isServerOnly(d.id) ? `<div class="setup-grid dev-creds">
         <label><span>${esc(d.name)} Syncthing URL ${helpIcon(DEVICE_CREDS_TIP)}</span><input data-cred="url" data-for="${d.id}" value="${esc(devUrl(d.id))}" placeholder="http://${esc(d.name.toLowerCase().replace(/\W+/g, "-"))}:${guiPort(p.profile)}" /></label>
         <label><span>${esc(d.name)} Syncthing API Key ${helpIcon(API_KEY_TIP)}</span>
           <span class="key-row"><input data-cred="api_key" data-for="${d.id}" type="password" value="${esc(p.api_key)}" placeholder="${d.saved_key ? "Saved" : ""}" />
           <button type="button" class="pill icon ${p.saved ? "saved" : ""}" data-save-key="${d.id}" aria-label="Save URL and key" ${tip("Remember this device's URL and key", false)} ${p.api_key ? "" : "disabled"}>${p.saved ? CHECK_ICON : SAVE_ICON}</button></span></label>
+        ${p.profile === "retroarch_tree" ? `<div class="setup-grid dev-folders">${["save", "state"].map((k) => `<label><span>${k === "save" ? "Saves" : "States"} folder on ${esc(d.name)} ${helpIcon(RA_FOLDER_TIP)}</span><input data-folder="${k}" data-for="${d.id}" value="${esc(p.folders[k] ?? "")}" placeholder="e.g. /storage/emulated/0/RetroArch/${k}s" /></label>`).join("")}</div>` : ""}
         <div class="dev-opts"><label class="dev-name"><input type="checkbox" data-dev-versioning="${d.id}" ${p.versioning ? "checked" : ""} />
-          14 Day File Versioning (Recommended)</label>${helpIcon(DEVICE_VERSIONING_TIP)}
+          File Versioning (Recommended)</label>${helpIcon(DEVICE_VERSIONING_TIP)}
           <button class="pill" data-dev-check="${d.id}">Test connection</button>
-          ${p.check ? `<span class="${p.check.ok ? "ok" : "bad"}">${esc(p.check.message)}</span>` : ""}</div></div>` : ""}</div>`;
-  }).join("")}</div>`;
+          ${p.check ? `<span class="${p.check.ok ? "ok" : "bad"}">${esc(p.check.message)}</span>` : ""}</div></div>` : ""}</div>${setup.picks[SERVER_ONLY] ? remove : ""}</div>`;
+  }).join("")}</div>` + (setup.picks[SERVER_ONLY] ? `<button class="dev-add" data-add-server>+ Additional Shares</button>` : "");
 }
 
 function stepLayout() {
@@ -1450,7 +1582,7 @@ const STEPS = {
   connect: { name: "Connect", hint: () => (setup.info ? setup.url || "Syncthing from env" : "Central Syncthing"), title: () => "Connect to your central Syncthing",
     sub: () => "Blank fields use SYNCTHING_URL and SYNCTHING_API_KEY.", body: stepConnect },
   devices: { name: "Devices", hint: () => chosen().map(([id]) => deviceName(id)).join(", ") || "Pick devices", title: () => "Pick devices and their firmware",
-    sub: () => "Each firmware takes the library in its own shape.", body: stepDevices },
+    sub: () => "Shares will be created in the correct shape for each supported firmware. Keep your devices awake and connected to Wi-Fi till this process is complete.", body: stepDevices },
   platforms: { name: "Platforms", hint: () => "Layout, systems, cores", title: () => (platDevice() ? `Choose platforms to sync to ${deviceName(platDevice())}` : "Platforms"),
     sub: () => {
       const id = platDevice();
@@ -1482,12 +1614,12 @@ function renderSetup() {
   const bars = keys.map((_, i) => `<span class="${i < setup.step ? "done" : i === setup.step ? "current" : ""}"></span>`).join("");
   const next = key === "review"
     ? `<button class="pill use" data-setup="apply">${applyLabel()}</button>`
-    : `<button class="pill use ${key === "layout" && onboard.filled ? "glow" : ""}" data-setup="next" ${canNext(key) ? "" : "disabled"}>${setup.busy ? (key === "layout" ? (fillFiles().length ? "Filling…" : "Creating…") : "Connecting…")
+    : `<button class="pill use ${key === "layout" && onboard.filled ? "glow" : ""}" data-setup="next" ${canNext(key) ? "" : "disabled"}>${setup.busy ? (key === "layout" ? (fillFiles().length ? "Pulling from RomM…" : "Creating…") : "Connecting…")
       : key === "layout" ? layoutLabel() : key === "connect" ? "Connect" : "Continue"}</button>`;
   modal(`<div class="setup wizard"><div class="modal-head wz-head"><h3>${setup.onboarding ? "Set Up Library" : "Automatic Central Syncthing Configuration"}</h3><button class="pill close">Close</button></div>
     <div class="wz-progress" aria-hidden="true"><div class="wz-bars">${bars}</div><span>Step ${setup.step + 1} of ${keys.length} · <b>${cur.name}</b></span></div>
     <div class="wz-body"><nav class="wz-rail" aria-label="Setup steps">${rail}</nav>
-      <section class="wz-main ${entering ? `enter ${setup.dir ?? ""}` : ""}"><h4>${esc(cur.title())}</h4><p class="dim wz-sub">${cur.sub()}</p>${cur.body()}${setup.error ? `<p class="hazard">${esc(setup.error)}</p>` : ""}${setup.problems.length ? `<ul class="hazard">${setup.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}</section></div>
+      <section class="wz-main ${entering ? `enter ${setup.dir ?? ""}` : ""}"><h4>${esc(cur.title())}</h4><p class="dim wz-sub">${cur.sub()}</p>${cur.body()}${setup.error ? `<p class="hazard">${esc(setup.error)}</p>` : ""}${setup.problems.length ? `<ul class="hazard">${setup.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}${setup.notes.length ? `<p>Syncthing is set up. Left to do:</p><ul class="info-list">${setup.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}</section></div>
     <div class="wz-foot"><span class="wz-sum">${key === "platforms" ? platformsFooter() : ""}</span>
       ${setup.step && !locked(setup.step - 1) ? `<button class="pill" data-setup="back">Back</button>` : ""}${next}</div></div>`, "wide wz-modal");
   if (!entering) $(".wz-main").scrollTop = scroll;
@@ -1504,9 +1636,21 @@ function readInputs() {
   for (const k of ["save", "state"]) if ($(`#st-${k}-root`)) setup.roots[k] = $(`#st-${k}-root`).value.trim();
 }
 
+const serverRow = (id, name) => ({ id, name, shares: [], current: { platforms: [] } });
+// With no paired device the first Server row starts on RetroArch 1:1; extra rows are firmware-specific shares made ahead of time.
+const newPick = (d, real) => ({ on: isServerOnly(d.id), profile: d.id === SERVER_ONLY ? "retroarch_tree" : "", url: d.saved_url ?? "", api_key: "", versioning: true, folders: {}, cores: {}, sources: {},
+  platforms: setup.onboarding ? real : new Set(d.current.platforms.filter((p) => real.has(p))) });
+const serverSet = (id) => Number(id.split(":")[1] ?? 1);
+const extraServerRow = (id) => serverRow(id, `Server (Set ${serverSet(id)})`);
+function addServerRow() {
+  const n = Math.max(...Object.keys(setup.picks).filter(isServerOnly).map(serverSet)) + 1, row = extraServerRow(`${SERVER_ONLY}:${n}`);
+  setup.info.devices.push(row);
+  setup.picks[row.id] = newPick(row, new Set(allPlatforms()));
+}
+
 async function setupNext() {
   readInputs();
-  setup.error = ""; setup.problems = [];
+  setup.error = ""; setup.problems = []; setup.notes = [];
   const key = stepKey();
   try {
     if (key === "layout" && !onboard.filled) {
@@ -1520,17 +1664,19 @@ async function setupNext() {
       setup.busy = true; renderSetup();
       setup.info = await setupCall("info", { url: setup.url, api_key: setup.api_key, save_root: setup.roots.save, state_root: setup.roots.state });
       setup.roots = { ...setup.roots, ...setup.info.root_guess };
-      if (!setup.info.devices.length) setup.info.devices.push({ id: SERVER_ONLY, name: "Server only", shares: [], current: { platforms: [] } });
+      if (!setup.info.devices.length) setup.info.devices.push(serverRow(SERVER_ONLY, "Server"));
+      const extras = Object.keys(setup.picks).filter((id) => isServerOnly(id) && id !== SERVER_ONLY);  // a fresh info forgets the sets added before going back
+      if (setup.info.devices.some((d) => d.id === SERVER_ONLY)) setup.info.devices.push(...extras.map(extraServerRow));
       const status = Object.values(setup.info.root_status), key = JSON.stringify(setup.roots);
       if (status.includes("missing") || (status.includes("unverified") && setup.rootsWarned !== key)) {
         setup.rootsOpen = true;
         setup.rootsWarned = key;  // an unconfirmed path stops once; Connect again with the same paths goes on
         throw new Error(status.includes("missing") ? "Syncthing can't see this app's sync folders. Enter each path as Syncthing sees it, then connect again."
-          : "Those paths aren't confirmed: Syncthing didn't find this app's marker folder there. Check them, or connect again to continue anyway.");
+          : "Those paths aren't confirmed: Syncthing didn't find this app's marker folder there. Check them if needed, then click 'Connect' again to continue.");
       }
       for (const d of setup.info.devices) {
         const real = new Set(allPlatforms());  // existing off-layout shares (gba-mgba) are not platforms
-        setup.picks[d.id] ??= { on: d.id === SERVER_ONLY, profile: "", url: d.saved_url ?? "", api_key: "", versioning: true, cores: {}, sources: {}, platforms: setup.onboarding ? real : new Set(d.current.platforms.filter((p) => real.has(p))) };
+        setup.picks[d.id] ??= newPick(d, real);
       }
     }
     setup.step += 1;
@@ -1556,7 +1702,7 @@ function leaveSetup() {
 
 function exitSetup() {
   const leave = leaveSetup;
-  if (!setup.step && !setup.onboarding) return leave();
+  if (!setup.onboarding && setup.step <= (setup.skippedConnect ? 1 : 0)) return leave();
   if (!$(".confirm")) confirmAction("Are you sure you want to exit? All selections will be lost.", leave);
 }
 
@@ -1596,9 +1742,9 @@ function openSetup() {
     if (coreMenu) { setup.coreMenu = setup.coreMenu === coreMenu.dataset.coreMenu ? null : coreMenu.dataset.coreMenu; return renderSetup(); }
     if (setup.coreMenu && !t.closest(".core-menu")) { setup.coreMenu = null; return renderSetup(); }  // a click outside only closes the menu
     if (t.closest("[data-setup=next]")) return setupNext();
-    if (t.closest("[data-setup=back]")) { readInputs(); setup.step -= 1; setup.dir = "back"; setup.error = ""; setup.problems = []; return renderSetup(); }
+    if (t.closest("[data-setup=back]")) { readInputs(); setup.step -= 1; setup.dir = "back"; setup.error = ""; setup.problems = []; setup.notes = []; return renderSetup(); }
     const go = t.closest("[data-goto]");
-    if (go) { readInputs(); setup.step = Number(go.dataset.goto); setup.dir = "back"; setup.error = ""; setup.problems = []; return renderSetup(); }
+    if (go) { readInputs(); setup.step = Number(go.dataset.goto); setup.dir = "back"; setup.error = ""; setup.problems = []; setup.notes = []; return renderSetup(); }
     const source = t.closest("[data-source]");
     if (source) {  // each tab keeps its own picks, so switching away and back changes nothing
       onboard.pickedBy[onboard.source] = onboard.picked;
@@ -1618,6 +1764,14 @@ function openSetup() {
         onboard.picked.has(list[i].folder) ? onboard.picked.delete(list[i].folder) : onboard.picked.add(list[i].folder);
         onboard.anchor = i;
       }
+      return renderSetup();
+    }
+    if (t.closest("[data-add-server]")) { addServerRow(); return renderSetup(); }
+    const removeServer = t.closest("[data-rm-server]")?.dataset.rmServer;
+    if (removeServer) {
+      delete setup.picks[removeServer];
+      setup.info.devices = setup.info.devices.filter((d) => d.id !== removeServer);
+      if (setup.platDev === removeServer) setup.platDev = null;
       return renderSetup();
     }
     const layout = t.closest("[data-layout-kind]");
@@ -1654,12 +1808,12 @@ function openSetup() {
       return confirmAction(`Send these changes to the central Syncthing? New folders are created and devices are added.${setup.remove.size ? ` ${plural(setup.remove.size, "device")} taken off a folder; no files are deleted.` : ""}`, async () => {
         try {
           const applied = await setupCall("apply", planBody());
-          if (!applied.problems.length) {  // done: close and say what changed; problems keep the wizard open to show them
+          if (!applied.problems.length && !applied.notes.length) {  // done: close and say what changed; problems and notes keep the wizard open to show them
             leaveSetup();
             toast(applied.done.length ? "Syncthing set up" : "Nothing to change");
             return load();
           }
-          setup.problems = applied.problems;
+          setup.problems = applied.problems; setup.notes = applied.notes;
           setup.plan = await setupCall("plan", planBody());
         } catch (error) { setup.error = error.message; }
         renderSetup();
@@ -1678,6 +1832,7 @@ function openSetup() {
       saveButton.classList.remove("saved");
       saveButton.innerHTML = SAVE_ICON;
     }
+    if (t.dataset.folder) setup.picks[t.dataset.for].folders[t.dataset.folder] = t.value.trim();
     if (t.id === "wz-q") {
       setup.q = t.value; renderSetup();
       const q = $("#wz-q");
@@ -1704,7 +1859,9 @@ async function openOnboarding() {
   setup.onboarding = true;
   openSetup();
   if (!onboard.lists) {
-    onboard.lists = await (await fetch("/api/syncthing-setup/platforms")).json();
+    const response = await fetch("/api/syncthing-setup/platforms").catch(() => null);
+    if (!response?.ok) return toast("Couldn't load the platform list. Close the wizard and try again.");
+    onboard.lists = await response.json();
     onboard.source = onboard.lists.romm.length ? "romm" : "esde";
     if (onboard.source === "romm") onboard.picked = new Set(onboard.lists.romm.filter((p) => p.files.length || !rommHasFiles()).map((p) => p.folder));
     if ($(".wizard")) renderSetup();

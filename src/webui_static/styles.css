@@ -112,7 +112,7 @@ button { font-family: var(--font-ui); }
 .mark-tooth { fill: var(--mark-tooth); }
 /* a paused animation holds its angle, so the loop stays wherever it was let go */
 .mark-loop { transform-origin: 32px 32px; animation: mark-spin 1.6s linear infinite paused; }
-.spinning .mark-loop, .menu-toggle[aria-expanded="true"] .mark-loop { animation-play-state: running; }
+.spinning .mark-loop { animation-play-state: running; }
 @keyframes mark-spin { to { transform: rotate(360deg); } }
 .topbar-right { margin-left: auto; display: flex; gap: 12px; align-items: center; }
 
@@ -183,6 +183,30 @@ button { font-family: var(--font-ui); }
 }
 @media (max-width: 640px) { .update-pop { right: 12px; margin-bottom: 10px; } }
 @keyframes update-pop { 0% { opacity: 0; transform: scale(0.92); } 6%, 85% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+/* --- tools panel: one row per tool, and the first-run coachmark that points at its button --- */
+.tools-panel { width: 290px; padding: 8px; }
+.tool-row, .tool-row.menu-action {
+  display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; margin: 0; padding: 9px 10px; border: 0; border-radius: 10px; background: none;
+  color: var(--text); font: 600 13.5px var(--font-ui); text-align: left; text-decoration: none; cursor: pointer;
+}
+.tool-row:hover:not(:disabled) { background: var(--chip-bg); }
+.tool-row:disabled { color: var(--text-faint); cursor: not-allowed; }
+.tool-row small { display: block; color: var(--text-dim); font-size: 12px; font-weight: 500; }
+.tool-row .tool-ico { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border-radius: 9px; background: var(--chip-bg); color: var(--text-dim); }
+.tool-row .tool-ico img, .tool-row .tool-ico .glyph { width: 20px; height: 20px; }
+.tool-row .tool-ico.st { color: var(--mark-sync); }
+.tool-row .new-badge { margin-left: auto; }
+.tools-panel .menu-confirm { margin: 4px 2px 6px; }
+.new-badge { flex: none; padding: 1px 6px; border-radius: 6px; background: var(--st); color: #fff; font-size: 10px; font-weight: 800; letter-spacing: 0.06em; }
+.coach {
+  position: fixed; z-index: 45; width: 250px; padding: 12px 14px; border-radius: 14px; background: var(--surface-solid); cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--st) 55%, transparent); box-shadow: var(--shadow-raised), 0 0 0 4px var(--st-tint);
+  font-size: 13px; line-height: 1.45; color: var(--text-dim); animation: coach-in 0.4s 0.3s both;
+}
+.coach b { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--text); font-size: 14px; }
+.coach .pill { margin-top: 10px; }
+@keyframes coach-in { from { opacity: 0; transform: translateY(-6px); } }
+@media (max-width: 640px) { .coach { right: 12px; margin-bottom: 10px; } }
 .menu-confirm { background: var(--crit-tint); border-radius: 12px; padding: 10px 12px; font-size: 12.5px; margin-bottom: 8px; }
 .menu-confirm .confirm-actions { margin-top: 10px; }
 .menu-confirm .confirm-actions button { padding: 6px 16px; font-size: 13px; }
@@ -304,13 +328,70 @@ details.tree[open] > summary .chev { transform: rotate(90deg); }
 details.tree > summary .n { color: var(--text-dim); font-weight: 500; font-size: 13px; }
 .has-conflict > summary { color: var(--crit-deep); }
 .has-conflict > summary .n::after { content: " · conflict"; color: var(--crit); font-weight: 600; }
+.tree.by-status > summary .n::after { content: none; }  /* the group is already named for its status */
 .conflict-card > div, .compare > * { min-width: 0; }
 .panel {
   background: var(--surface-flat);
   border: 1px solid var(--hairline); border-radius: 22px; box-shadow: var(--shadow-card); padding: 20px 20px 14px;
 }
-.ov-tools { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
-.ov-search { position: relative; flex: 1; display: flex; align-items: center; }
+/* --- Filter: the icon button opens into a box beside Group/Sort; its head row holds the status switch, platforms sit below --- */
+/* the auto column takes what the box needs, up to everything Group/Sort leave over; the box can run past them and push the table down */
+.ov-top {
+  display: grid; grid-template-columns: minmax(min-content, 1fr) auto; grid-template-rows: 46px auto; grid-template-areas: "search filter" "arrange filter";
+  align-items: start; gap: 14px 12px; margin-bottom: 16px;
+}
+.ov-search { grid-area: search; }
+.ov-arrange { grid-area: arrange; }
+.ov-filter-box {
+  grid-area: filter; justify-self: end; overflow: hidden; border: 1px solid var(--hairline); border-radius: 23px;
+  background: var(--surface-flat); box-shadow: var(--shadow-card); transition: border-radius 0.3s ease, background 0.3s ease;
+}
+.ov-top.open .ov-filter-box { justify-self: stretch; border-radius: 18px; background: var(--surface-solid); }
+.ov-fhead { display: flex; align-items: center; justify-content: flex-end; height: 44px; }
+.ov-filter-pill {
+  position: relative; display: grid; place-items: center; width: 44px; height: 44px; flex: none; border: 0; border-radius: inherit;
+  background: none; color: var(--text); cursor: pointer; transition: background 0.3s ease, color 0.3s ease;
+}
+.ov-filter-pill .glyph { width: 18px; height: 18px; }
+.ov-filter-pill.active { background: var(--romm-tint); color: var(--romm); }
+.ov-top.open .ov-filter-pill { background: none; color: var(--text); }
+.fcount { min-width: 18px; padding: 0 6px; border-radius: 6px; background: var(--romm-fill); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+.fcount:empty { display: none; }
+.ov-filter-pill .fcount { position: absolute; top: 2px; right: 0; min-width: 16px; padding: 0 4px; line-height: 16px; font-size: 10px; }
+.ov-fstatus { flex: 1; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 4px; border-right: 1px solid var(--hairline); }
+.ov-fstatus .ov-seg button { padding: 6px 12px; }
+.ov-fclear { margin-left: auto; padding: 6px 12px; }
+.ov-top:not(.open) .ov-fstatus, .ov-top:not(.open) .ov-plats { display: none; }
+.ov-top.open .ov-fstatus, .ov-top.open .ov-plats { animation: ov-fade 0.25s ease 0.1s backwards; }
+@keyframes ov-fade { from { opacity: 0; transform: translateY(-4px); } }
+.ov-plats { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px 0; border-top: 1px solid var(--hairline); }
+.ov-plat-toggle { padding: 6px 14px; }
+.ov-plat-toggle .n { color: var(--text-faint); }
+.ov-plats.open .ov-plat-toggle { background: var(--romm-tint); color: var(--romm); }
+.ov-plats.open .ov-plat-toggle .n { color: inherit; opacity: 0.7; }
+.ov-chips-wrap { flex-basis: 100%; }
+.ov-plats:not(.open) .ov-chips-wrap { display: none; }
+.ov-chips-wrap .ov-chips { max-height: 240px; overflow-y: auto; margin: 0 0 12px; overscroll-behavior: contain; }
+/* --- Group / Sort --- */
+.ov-arrange { display: flex; align-items: center; gap: 10px 22px; white-space: nowrap; }
+.ov-ctl { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--text-faint); }
+.ov-ctl .ov-seg button { padding: 6px 12px; }
+.ov-dir { width: 32px; height: 32px; border: 1px solid var(--hairline-strong); border-radius: 10px; background: none; color: var(--text-dim); font-size: 15px; cursor: pointer; }
+.ov-dir:hover { color: var(--text); }
+.ov-sort-head { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.ov-sort-head:hover, .ov-sort-head.on { color: var(--text); }
+.ov-sort-head .arr { font-size: 9px; opacity: 0.6; }
+.ov-sort-head.on .arr { opacity: 1; color: var(--romm); }
+.ov-plat-tag { flex-shrink: 0; color: var(--text-faint); font-size: 12px; font-weight: 500; }
+/* too narrow for the box beside Group/Sort: the open box takes the top row (its button stays put) and the search moves under it */
+@media (max-width: 1000px) {
+  .ov-top { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: none; grid-template-areas: "search filter" "arrange arrange"; }
+  .ov-top.open { grid-template-areas: "filter filter" "search search" "arrange arrange"; }
+  /* anchored right so the size animation grows out from the button instead of the left edge */
+  .ov-top.open .ov-filter-box { justify-self: end; width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .ov-filter-box, .ov-filter-pill, .ov-fstatus, .ov-plats { transition: none !important; animation: none !important; } }
+.ov-search { position: relative; display: flex; align-items: center; }
 .ov-search > .glyph { position: absolute; left: 16px; width: 18px; height: 18px; color: var(--text-faint); pointer-events: none; }
 .ov-search input {
   width: 100%; height: 46px; padding: 0 52px 0 46px; border-radius: 999px; font: 15px var(--font-ui); color: var(--text);
@@ -333,7 +414,7 @@ details.tree > summary .n { color: var(--text-dim); font-weight: 500; font-size:
 .ov-seg .n { color: var(--text-faint); font-size: 12px; font-variant-numeric: tabular-nums; }
 .ov-seg button.on { background: var(--surface-solid); color: var(--text); box-shadow: var(--shadow-card); }
 .ov-seg [data-ov-status="crit"].on .n { color: var(--crit); }
-.ov-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+.ov-chips { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; align-content: flex-start; }
 .ov-chip { padding: 5px 12px 5px 6px; }
 .ov-chip .plat-icon { width: 18px; height: 18px; }
 .ov-chip .n { color: var(--text-faint); }
@@ -341,8 +422,12 @@ details.tree > summary .n { color: var(--text-dim); font-weight: 500; font-size:
 .ov-chip.on .n { color: inherit; opacity: 0.7; }
 .ov-panel { padding: 8px 10px 10px; }
 /* the header and every game row share one grid, so the columns line up under their headings; the first column holds the chevrons */
-.ov-head, #ov-list details.sub > summary { display: grid; grid-template-columns: 34px minmax(0, 1fr) 104px 104px 66px 128px; gap: 12px; align-items: center; }
-.ov-head { padding: 8px 10px; font-size: 12px; font-weight: 650; color: var(--text-faint); letter-spacing: 0.02em; border-bottom: 1px solid var(--hairline); }
+.ov-head, #ov-list details.sub > summary { display: grid; grid-template-columns: 34px minmax(0, 1fr) 104px 104px 80px 128px; gap: 12px; align-items: center; }
+.ov-head { margin-bottom: 4px; padding: 8px 10px; border-radius: 10px; background: var(--chip-bg); font-size: 12px; font-weight: 650; color: var(--text-faint); letter-spacing: 0.02em; }
+/* a hairline before each data column, carried down every game row, so the columns read as columns */
+.ov-head > span + span, #ov-list details.sub > summary > .ov-side, #ov-list details.sub > summary > .ov-when, #ov-list details.sub > summary > .ov-cell {
+  align-self: stretch; display: flex; align-items: center; padding-left: 12px; border-left: 1px solid var(--hairline);
+}
 .ov-head > span { display: flex; align-items: center; gap: 7px; }
 .ov-head .ov-game-col { grid-column: span 2; gap: 12px; }
 .ov-head .fold { width: 34px; justify-content: center; padding: 3px 0; flex-shrink: 0; }
@@ -414,11 +499,11 @@ details.tree > summary .n { color: var(--text-dim); font-weight: 500; font-size:
 /* the page must not scroll under an open card, on any screen; a stable gutter keeps the layout from shifting when its scrollbar is hidden */
 html { scrollbar-gutter: stable; }
 body:has(#modal-root > *) { overflow: hidden; }
-.scrim { overscroll-behavior: none; }
+.scrim { overscroll-behavior: none; touch-action: pinch-zoom; }  /* a drag that starts outside the card must not pan the page */
 .modal {
-  overscroll-behavior: contain;
+  overscroll-behavior: contain; touch-action: pan-y pinch-zoom;
   width: min(820px, 100%); background: var(--surface-solid); border-radius: 24px; box-shadow: var(--shadow-raised);
-  border: 1px solid var(--hairline); padding: 26px 28px 24px; max-height: 92vh; overflow: auto;
+  border: 1px solid var(--hairline); padding: 26px 28px 24px; max-height: 92vh; max-height: 92dvh; overflow: auto;
 }
 .modal-head { display: grid; grid-template-columns: 84px 1fr auto; gap: 18px; align-items: center; margin-bottom: 22px; }
 .modal-head .cover { width: 84px; }
@@ -523,24 +608,20 @@ body:has(#modal-root > *) { overflow: hidden; }
 .sw-opt .glyph { width: 18px; height: 18px; color: inherit; }
 .theme-switch[aria-checked="false"] .sw-opt:nth-child(2), .theme-switch[aria-checked="true"] .sw-opt:nth-child(3) { color: #fff; }
 #bar-theme { display: none; }  /* the bar carries it on desktop only; a phone has it in the top row */
-.romm-link { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--text-dim); text-decoration: none; font-weight: 600; }
-.romm-link img { width: 28px; height: 28px; }
-.romm-icon { position: relative; display: flex; }
-.romm-link .ext {
-  position: absolute; right: -6px; bottom: -5px; box-sizing: content-box; padding: 1.5px;
-  border-radius: 50%; background: var(--surface-solid); color: var(--text); stroke-width: 2.6;
+.tools-toggle { position: relative; margin-left: auto; display: flex; align-items: center; border: 0; background: none; color: var(--text-dim); cursor: pointer; }
+.tools-toggle:hover, .tools-toggle[aria-expanded="true"] { color: var(--text); }
+.tools-toggle.new::after {
+  content: ""; position: absolute; top: -3px; right: -3px; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--st); border: 2px solid var(--surface-solid);
 }
-.romm-link:hover { color: var(--romm); }
 .bottombar.action { padding-top: 8px; padding-bottom: 8px; }
-.bottombar.action .romm-link, #bar-menu .menu-toggle {
+.bottombar.action .tools-toggle, #bar-menu .menu-toggle {
   box-sizing: border-box; width: 34px; height: 34px; justify-content: center; padding: 0; border-radius: 10px; box-shadow: inset 0 0 0 1px transparent; transition: box-shadow 0.2s ease;
 }
-.bottombar.action .romm-link:hover, #bar-menu .menu-toggle:hover, #bar-menu .menu-toggle[aria-expanded="true"] {
+.bottombar.action .tools-toggle:hover, .bottombar.action .tools-toggle[aria-expanded="true"], #bar-menu .menu-toggle:hover, #bar-menu .menu-toggle[aria-expanded="true"] {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 28%, transparent);
 }
-/* the RomM logo is a filled disc and the mark is open pixels, so the mark runs larger to look the same size */
-.bottombar.action .romm-link img { width: 19px; height: 19px; }
-#bar-menu .bar-mark { width: 26px; height: 26px; }
+#bar-menu .bar-mark { width: 22px; height: 22px; }
 /* the two bar buttons read as one pair, so they sit closer than the bar's gap */
 /* the negative right margin cancels the mark's inset in its box, so its edge mirrors the issue readout's */
 #bar-menu { margin-left: -2px; margin-right: -4px; }
@@ -556,11 +637,10 @@ body:has(#modal-root > *) { overflow: hidden; }
     will-change: transform;  /* Safari does not repaint content inserted into a sticky backdrop-filter box (the stats) until its style changes */
   }
   .bottombar.action { border-radius: 16px; box-shadow: var(--shadow-raised); }
-  /* icon sizes do not change as the bar docks. The RomM logo is a filled disc and the mark is open pixels, so the mark runs larger to look the same size. */
-  .bottombar .romm-link img, .bottombar.action .romm-link img { width: 24px; height: 24px; }
-  #bar-menu .bar-mark { width: 38px; height: 38px; }
-  .bottombar .romm-link, .bottombar.action .romm-link, #bar-menu .menu-toggle { width: 36px; height: 36px; }
-  .bottombar .romm-link { box-sizing: border-box; justify-content: center; padding: 0; }
+  /* icon sizes do not change as the bar docks */
+  #bar-menu .bar-mark { width: 24px; height: 24px; }
+  .bottombar .tools-toggle, .bottombar.action .tools-toggle, #bar-menu .menu-toggle { width: 36px; height: 36px; }
+  .bottombar .tools-toggle { box-sizing: border-box; justify-content: center; padding: 0; border-radius: 10px; }
   /* the bar is the page header: it rests at the top of the page, stuck where it docks, so only its look changes once the hero has scrolled away */
   .topbar { display: none; }
   .shell { padding-top: 12px; }
@@ -570,12 +650,12 @@ body:has(#modal-root > *) { overflow: hidden; }
   /* the issue readout joins on the right, beside the tools, so the stats stay where they are when the bar docks */
   .bottombar.action .bar-issues { margin-left: auto; }
   .bottombar.action .bar-tools { margin-left: 0; }
-  .bar-tools .romm-link { margin-left: 0; }
+  .bar-tools .tools-toggle { margin-left: 0; }
   #bar-menu { margin-right: -2px; }
   #bar-theme { display: grid; }
   #bar-push-only { display: inline-flex; }
   #bar-push-only[hidden] { display: none; }
-  .bottombar .romm-link:hover, #bar-menu .menu-toggle:hover, #bar-menu .menu-toggle[aria-expanded="true"] {
+  .bottombar .tools-toggle:hover, .bottombar .tools-toggle[aria-expanded="true"], #bar-menu .menu-toggle:hover, #bar-menu .menu-toggle[aria-expanded="true"] {
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 28%, transparent);
   }
 }
@@ -602,7 +682,7 @@ body:has(#modal-root > *) { overflow: hidden; }
 .conflict-card.plain { grid-template-columns: 1fr auto; }
 
 /* --- per-game issues modal --- */
-.modal.wide { width: min(1180px, 100%); min-height: min(640px, 92vh); }
+.modal.wide { width: min(1180px, 100%); min-height: min(640px, 92vh); min-height: min(640px, 92dvh); }
 .issues { display: grid; gap: 12px; margin-bottom: 22px; }
 .issue {
   border: 1px solid var(--hairline-strong); border-radius: 20px; padding: 16px; display: grid; gap: 12px;
@@ -700,15 +780,14 @@ body:has(#modal-root > *) { overflow: hidden; }
   .recent-card .status-chip { position: absolute; top: -7px; right: -5px; width: 24px; height: 24px; border-radius: 8px; box-shadow: 0 0 0 3px var(--bg, #0b0b14); }
   .recent-card .status-chip .glyph { width: 14px; height: 14px; }
   .panel { padding: 14px 10px 10px; border-radius: 18px; }
-  .ov-tools { flex-direction: column; align-items: stretch; }
+  .ov-arrange { flex-wrap: wrap; white-space: normal; }
   .ov-seg button { flex: 1; justify-content: center; }
   .ov-search kbd { display: none; }
-  .ov-chips { flex-wrap: nowrap; overflow-x: auto; margin-right: -16px; padding-right: 16px; scrollbar-width: none; }
-  .ov-chip { flex: none; }
   .ov-panel { padding: 4px 4px 8px; }
   /* a phone keeps the game and its status; both sides show once the game is open */
   .ov-head, #ov-list details.sub > summary { grid-template-columns: 30px minmax(0, 1fr) auto; gap: 8px; }
   .ov-head > span:not(.ov-game-col), #ov-list .ov-side, #ov-list .ov-when { display: none; }
+  #ov-list details.sub > summary > .ov-cell { padding-left: 0; border-left: 0; }
   .ov-head .fold, #ov-list details.tree > summary .chev { width: 30px; }
   #ov-list details.tree > summary { padding: 8px 6px; gap: 8px; }
   #ov-list details.sub .tree-body { padding: 0 6px 8px; }
@@ -725,10 +804,10 @@ body:has(#modal-root > *) { overflow: hidden; }
   .bottombar.action { flex-wrap: nowrap; gap: 12px; padding: 8px var(--bar-side) calc(8px + env(safe-area-inset-bottom)); }
   .bottombar.action .bar-last { display: none; }  /* the age of the last sync is not worth the room on a phone */
   .bottombar.action .bar-issues { margin-right: auto; }
-  /* icon sizes are the same at rest and docked (the mark runs larger because the RomM logo is a filled disc): 44px boxes are the minimum comfortable touch target */
-  .bottombar .romm-link, .bottombar.action .romm-link, #bar-menu .menu-toggle { box-sizing: border-box; width: 44px; height: 44px; justify-content: center; padding: 0; border-radius: 12px; margin-left: 0; }
-  .bottombar .romm-link img, .bottombar.action .romm-link img { width: 28px; height: 28px; }
-  #bar-menu .bar-mark { width: 38px; height: 38px; }
+  /* icon sizes are the same at rest and docked: 44px boxes are the minimum comfortable touch target */
+  .bottombar .tools-toggle, .bottombar.action .tools-toggle, #bar-menu .menu-toggle { box-sizing: border-box; width: 44px; height: 44px; justify-content: center; padding: 0; border-radius: 12px; margin-left: 0; }
+  .tools-toggle svg { width: 26px; height: 26px; }
+  #bar-menu .bar-mark { width: 24px; height: 24px; }
 
   /* bottom sheet: fixed to the viewport from the header, anchored on top of the bar once it holds the button */
   .menu-panel {
@@ -743,8 +822,7 @@ body:has(#modal-root > *) { overflow: hidden; }
   body.menu-open { overflow: hidden; }  /* page must not scroll under the open sheet */
   body.menu-open::before { content: ""; position: fixed; inset: 0; z-index: 19; background: rgba(0, 0, 0, 0.45); touch-action: pinch-zoom; overscroll-behavior: none; }
   .menu-panel[hidden] { display: block !important; visibility: hidden; opacity: 0; transform: translateY(32px); }
-  .scrim { padding: 10px; background: rgba(0, 0, 0, 0.6); touch-action: pinch-zoom; }
-  .modal { touch-action: pan-y pinch-zoom; }
+  .scrim { padding: 10px; background: rgba(0, 0, 0, 0.6); }
   .modal { padding: 18px 12px; border-radius: 18px; }
   .compare { gap: 4px; }
   .st-group, .compare.grouped { padding: 3px; border-radius: 16px; }
@@ -783,8 +861,15 @@ body:has(#modal-root > *) { overflow: hidden; }
 .dev-rows { display: grid; gap: 6px; }
 .dev-row { display: grid; grid-template-columns: 1fr 200px; gap: 12px; align-items: center; padding: 8px 12px; border-radius: 12px; background: var(--chip-bg); }
 .dev-row:not(.on) { opacity: 0.72; }
+.dev-item { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-items: center; }
+.server-sets .dev-item { grid-template-columns: minmax(0, 1fr) 32px; }
+.dev-remove { width: 32px; height: 32px; border-radius: 50%; border: 0; background: var(--chip-bg); color: var(--text-dim); font-size: 20px; line-height: 1; cursor: pointer; }
+.dev-remove:hover { background: var(--crit-tint); color: var(--crit-deep); }
+.dev-add { width: 100%; margin-top: 8px; padding: 10px; border-radius: 12px; border: 1px dashed var(--hairline-strong); background: none; color: var(--text); font: 600 14px var(--font-ui); cursor: pointer; }
+.dev-add:hover { background: var(--chip-bg); }
 .dev-row.on { box-shadow: inset 0 0 0 1px var(--mark-sync); opacity: 1; }
 .dev-creds { grid-column: 1 / -1; margin: 4px 0 2px; }
+.dev-folders { grid-column: 1 / -1; margin: 0; }
 .dev-opts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 13px; }
 .setup-grid .dev-opts .dev-name { flex-direction: row; gap: 8px; font-size: 13px; color: var(--text-dim); }
 .dev-opts .ok { color: var(--ok); }
@@ -798,7 +883,9 @@ body:has(#modal-root > *) { overflow: hidden; }
   background: color-mix(in srgb, var(--bg) 88%, #000); color: var(--text); border: 1px solid var(--hairline-strong); box-shadow: var(--shadow-raised);
   font: 400 13px/1.4 var(--font-ui); opacity: 0; pointer-events: none; transition: opacity 0.12s ease;
 }
-#tooltip.show { opacity: 1; }
+#tooltip.show { opacity: 1; pointer-events: auto; }
+#tooltip::before { content: ""; position: absolute; inset: -10px; z-index: -1; }  /* keeps it open while the pointer crosses the gap to its link */
+#tooltip a { color: var(--romm); text-decoration: underline; }
 #tooltip code { font: 12px var(--font-mono); background: var(--chip-bg); border-radius: 4px; padding: 1px 4px; }
 [data-tip][tabindex] { cursor: help; }
 .key-row { display: flex; gap: 6px; align-items: stretch; }
@@ -879,7 +966,7 @@ body:has(#modal-root > *) { overflow: hidden; }
 .setup .tog { user-select: none; -webkit-user-select: none; }
 
 /* --- wizard shell: step rail, main pane, footer; a progress bar replaces the rail on phones --- */
-.modal.wz-modal { display: flex; flex-direction: column; padding-bottom: 16px; min-height: min(760px, 92vh); overflow: hidden; }  /* steps of different length keep one frame, so nothing jumps */
+.modal.wz-modal { display: flex; flex-direction: column; padding-bottom: 16px; min-height: min(760px, 92vh); min-height: min(760px, 92dvh); overflow: hidden; }  /* steps of different length keep one frame, so nothing jumps */
 .wz-modal > .wizard { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .wz-head { grid-template-columns: 1fr auto; margin-bottom: 16px; }
 .wz-body { display: grid; grid-template-columns: 180px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 24px; flex: 1; min-height: 0; }
@@ -900,7 +987,7 @@ body:has(#modal-root > *) { overflow: hidden; }
 .wz-main h4 { font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
 .wz-sub { margin: 4px 0 16px; }
 .wizard .wz-sub { font-size: 13.5px; }
-.wz-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 18px; padding: 12px 14px; border-radius: 14px; background: var(--chip-bg); }
+.wz-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 18px; padding: 12px 0; }
 .wz-sum { flex: 1; min-width: 0; font-size: 13px; color: var(--text-dim); }
 .wz-sum .ok, .st-adv .ok { color: var(--ok); } .wz-sum .warn, .st-adv .warn { color: var(--st); }
 .wz-foot .pill:not(.use) { background: transparent; box-shadow: inset 0 0 0 1px var(--hairline-strong); }
@@ -997,7 +1084,7 @@ body:has(#modal-root > *) { overflow: hidden; }
   .core-menu { position: fixed; inset: auto 10px calc(10px + env(safe-area-inset-bottom)) 10px; width: auto; min-width: 0; max-width: none; max-height: 60vh; overflow-y: auto; z-index: 60; padding: 8px; }
   .core-menu-head { display: block; }
   .core-opt { padding: 11px 10px; font-size: 14px; }
-  .wz-foot { padding: 10px 12px; }
+  .wz-foot { padding: 10px 0; }
   .wz-sum { flex-basis: 100%; font-size: 12px; }
   .wz-foot { align-items: stretch; }
   .wz-foot .pill { flex: 1 1 0; min-width: 0; display: grid; place-items: center; text-align: center; }

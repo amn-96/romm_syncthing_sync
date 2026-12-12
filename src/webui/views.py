@@ -24,8 +24,9 @@ FILESYSTEM_TTL_SECONDS = 5
 PUSH_ONLY = "Push-only mode is on, so the sync folders can't be changed."
 IMAGE = "amn-96/romm_syncthing_sync"  # ghcr.io image, and the GitHub repo its releases are on
 RELEASE_TAG = re.compile(r"\d+\.\d+\.\d+")
-# Notices of new features, shown atop Needs You until dismissed, with when each applies. Their text is in app.js.
-FEATURE_NOTICES = {"snapshots-2.7.0": lambda cfg: not cfg.ROMM_SNAPSHOTS_SET}
+# Notices of new features, shown atop Needs You (share-wizard-3.0.0: as a coachmark on Tools) until dismissed, with when each applies. Their text is in app.js.
+FEATURE_NOTICES = {"snapshots-2.7.0": lambda cfg: not cfg.ROMM_SNAPSHOTS_SET, "share-wizard-3.0.0": lambda cfg: True}
+DISMISSIBLE_WARNINGS = {"unauthenticated", "periodic_deprecated"}  # a warning not listed here stays until its cause is fixed
 
 
 def version_key(version: str) -> tuple[int, ...]:
@@ -57,6 +58,9 @@ class WebContext:
         self.orchestrator = SyncOrchestrator(local_library=None, romm_server=None, engine=engine)
         self.filesystem_cache: dict = {}
         self.romm_snapshots: dict[int, dict] = {}
+        if self.store.kv_get("auth_warning_dismissed"):  # before warnings shared one list
+            self.store.kv_set("dismissed_warnings", [*(self.store.kv_get("dismissed_warnings") or []), "unauthenticated"])
+            self.store.kv_delete("auth_warning_dismissed")
 
     @cached_property
     def romm_user(self) -> dict:
@@ -201,7 +205,7 @@ class WebContext:
             roots = {kind: self.cfg.sync_dir_for(kind) for kind in ("save", "state")}
             cache.update(at=time.monotonic(), syncthing_conflicts=self.syncthing_conflicts(),
                          duplicates=self.library_duplicates(), snapshot_conflicts=self.snapshot_conflicts(),
-                         library_structure=library_structure(roots) if self.cfg.SYNCTHING_CONFIGURATOR else [],
+                         library_structure=library_structure(roots),
                          backups={"count": len(backups), "size_bytes": sum(path.stat().st_size for path in backups),
                                   "retention_days": self.cfg.LOG_DB_RETENTION_DAYS})
         return cache

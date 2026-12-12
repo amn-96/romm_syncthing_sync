@@ -30,13 +30,13 @@ The toggle in the top right switches between the two themes.
   - *Not synced: N RomM matches*: the local game name matches several RomM games.
 - **Last Synced.** Under "Sync Overview": the games whose files moved most recently, newest first, as one row of small cards (cover, how long ago, number of saves and states, and a check or an exclamation mark if the game has an open issue). Only real transfers count, so a sync that found nothing to do adds nothing. Click a card to open the game. A phone shows up to three, a wide screen as many as fit.
 - **Stats bar.** Library totals (games tracked, saves, states, platforms) and an icon that opens RomM. It sticks to the top of the window when you scroll past it and becomes the action bar (see below).
-- **Top right.** The theme toggle and the actions menu: prune backups, rebuild the library (a full sync), and pull changes from RomM. In push-only mode the menu notes that nothing is written to the sync folders and the actions that write are disabled.
+- **Top right.** The theme toggle, **Tools** (open RomM, the Syncthing Share Wizard, pull changes from RomM, prune backups) and the maintenance menu: rebuild the library (a full sync), re-baseline the sync DB (forget the history and re-learn it from the files on disk; differing files then need your decision) and reset UI messages (show dismissed warnings and notices again). In push-only mode the menu notes that nothing is written to the sync folders and the actions that write are disabled.
 
 ### The action bar
 
-Scroll past the hero and the stats bar turns into an action bar that stays with you: the issue count, the time of the last sync, the library stats, the link to RomM and the actions menu. You no longer have to scroll back up to reach the menu.
+Scroll past the hero and the stats bar turns into an action bar that stays with you: the issue count, the time of the last sync, the library stats, Tools and the maintenance menu. You no longer have to scroll back up to reach them.
 
-On a phone the bar sits at the bottom of the screen, within thumb reach. It drops the library stats, and the actions menu opens as a bottom sheet.
+On a phone the bar sits at the bottom of the screen, within thumb reach. It drops the library stats, and Tools and the maintenance menu open as bottom sheets.
 
 <table>
   <tr>
@@ -64,11 +64,11 @@ Click a card to open that game's issues. Click a file in the overview below to s
 
 ## 2. Sync overview
 
-Under "Needs you" every game is listed once, grouped by platform, with both sides of the sync in one row: how many of its files the sync folders hold, how many RomM holds, how long ago it last synced, and its status (**In Sync**, **Conflict**, or **One Side** when a file exists on only one side). A platform with an open issue is marked in red.
+Under "Needs you" every game is listed once, grouped by platform unless you pick otherwise, with both sides of the sync in one row: how many of its files the sync folders hold, how many RomM holds, how long ago it last synced, and its status (**In Sync**, **Conflict**, or **One Side** when a file exists on only one side). A platform with an open issue is marked in red.
 
 Click a platform to open its games, and a game to open its files. Each file shows the Syncthing copy beside the RomM copy, with the device that last changed it (read from Syncthing when `SYNCTHING_URL` and `SYNCTHING_API_KEY` are set, otherwise `Syncthing`), how long ago, and the folder it sits in. A file with an open issue is shaded red; click it to resolve it. Click a game's name to see its history.
 
-The arrow at the top left, beside the **Game** heading, opens or closes everything at once. A down arrow means everything is open; a right arrow means something is closed. Your open and closed choices are kept when the page refreshes.
+The arrow at the top left of the list opens or closes everything at once. A down arrow means everything is open; a right arrow means something is closed. Your open and closed choices are kept when the page refreshes.
 
 ![Sync overview](webgui-images/webgui_sync-overview.png)
 
@@ -76,7 +76,11 @@ The arrow at the top left, beside the **Game** heading, opens or closes everythi
 
 The search box finds games by name, files by file name, and platforms by any name they go by: RomM's name and slug, the folder name in the sync folders, and every folder name `platform_mapping.yaml` lists for the platform. So `gba`, `mame` or `ps1` find their platforms with whatever mapping you use. Several words narrow the list (`ps1 final`). Press `/` to jump to the box and Escape to clear it. Matching platforms open, and a game opens when a file name matched.
 
-**All / Conflicts / One Side** filter by status, and the platform chips under the box limit the list to the platforms you pick.
+The **filter** icon, beside the search box, opens the **All / Conflicts / One Side** status switch and the platform chips. The Platforms button shows or hides the chips. While a filter is on, the icon turns purple and shows how many are set.
+
+### Group and sort
+
+**Group** lists games by **Platform** (the default), by **Status** (Conflicts, One Side, In Sync), or as one list with **None**. Outside platform groups each game shows its platform beside its name. **Sort** orders games by **Name** or by when they last **Synced**, and the arrow button flips the order. Clicking the **Synced** column heading sorts by it too: newest first, then oldest first.
 
 ![Searching for mame finds the Arcade platform through its folder mapping](webgui-images/webgui_sync-overview-search.png)
 
@@ -138,11 +142,13 @@ The page says so in two places: a **Push-only** chip in the top right and the li
 
 ![Differences in push-only mode](webgui-images/webgui_pushonly-differences.png)
 
-In a modal, **Keep RomM copy** is greyed out because it would overwrite the sync-folder file. **Keep Syncthing copy** still works, since it only uploads. Add to Local and the Syncthing conflict actions are disabled the same way.
+In a modal, **Keep RomM copy** is greyed out because it would overwrite the sync-folder file. **Keep Syncthing copy** still works, since it only uploads. Add to Local and the Syncthing conflict actions are disabled the same way. In push-only a RomM-side change to a file you did not touch also shows as a conflict, because the app cannot pull it: keep the Syncthing copy to overwrite RomM, or copy RomM's file into the sync folder yourself and re-baseline.
 
 ![Actions menu in push-only mode](webgui-images/webgui_pushonly-menu.png)
 
-The actions menu (top right) starts with a read-only **Server info** block: the RomM user the app is connected as (avatar, name and role) beside its heading, this app's version, the RomM version (checked every 30 minutes and each time the menu opens; a red ⚠ on the menu button means RomM did not answer) and a collapsible **Sync Configuration** list of the settings that shape the sync. Then come the server totals and the maintenance actions. When ghcr.io has a newer version, a ⚠ line linking its release notes leads the maintenance section, and a popup points at the menu button for a few seconds after the page loads. In push-only mode "Pull changes from RomM" is disabled and a note explains why. Unlike two-way mode, push-only still decides what to upload by modified time, so see [Sync strategy](SYNC_STRATEGY.md#push-only-and-force-push) before relying on it.
+The **Tools** button (grid icon, top right) opens RomM in a new tab, starts the [Syncthing Share Wizard](SYNCTHING_SETUP.md), pulls changes from RomM on demand, and prunes backups. In push-only mode "Pull changes from RomM" is disabled.
+
+The maintenance menu (the cog beside it) starts with a read-only **Server info** block: the RomM user the app is connected as (avatar, name and role) beside its heading, this app's version, the RomM version (checked every 30 minutes and each time the menu opens; a red ⚠ on the menu button means RomM did not answer) and a collapsible **Sync Configuration** list of the settings that shape the sync. Then come the server totals and the maintenance actions. When ghcr.io has a newer version, a ⚠ line linking its release notes leads the maintenance section, and a popup points at the menu button for a few seconds after the page loads. In push-only mode a note explains why nothing is written. Unlike two-way mode, push-only still decides what to upload by modified time, so see [Sync strategy](SYNC_STRATEGY.md#push-only-and-force-push) before relying on it.
 
 ## 5. Also on the page
 

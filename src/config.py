@@ -53,7 +53,6 @@ class Config:
                  push_only: bool = os.getenv("PUSH_ONLY", "false").lower() == "true",
                  snapshots: bool | None = os.getenv("ROMM_SNAPSHOTS").lower() == "true" if os.getenv("ROMM_SNAPSHOTS") else None,
                  channel_name: str = os.getenv("ROMM_SYNC_CHANNEL_NAME") or "RomM-Syncthing-Sync",
-                 syncthing_configurator: bool = os.getenv("SYNCTHING_EXPERIMENTAL_CONFIGURATOR_FLAG", "false").lower() == "true",
                  data_dir: Path = Path(os.getenv("DATA_DIR", "/data")),
                  webui_port: int = int(os.getenv("WEBUI_PORT", "8080")),
                  webui_username: str = os.getenv("WEBUI_USERNAME", ""),
@@ -82,6 +81,7 @@ class Config:
         self.LOG_DB_RETENTION_DAYS: int = log_db_retention_days
         self.PLATFORM_MAP_PATH: Path | None = platform_map
         self.PUSH_ONLY: bool = push_only  # also forced on by validate() when a sync folder is read-only
+        self.PUSH_ONLY_BECAUSE: str | None = "PUSH_ONLY=true is set" if push_only else None
         # sync saves and states as snapshots in a RomM channel of their own (RomM 5.5+). None (unset) is settled by SnapshotSync from the database
         self.ROMM_SNAPSHOTS: bool | None = snapshots
         self.ROMM_SNAPSHOTS_SET: bool = snapshots is not None  # SnapshotSync overwrites ROMM_SNAPSHOTS; the web UI's notice needs what the user set
@@ -97,7 +97,6 @@ class Config:
         self.SYNCTHING_URL: str = syncthing_url.rstrip("/")
         self.SYNCTHING_API_KEY: str = syncthing_api_key
         self.SYNCTHING_SYNC_FOLDER_GROUP: str = syncthing_folder_group  # Syncthing folder group for shares the setup wizard makes
-        self.SYNCTHING_CONFIGURATOR: bool = syncthing_configurator  # undocumented test flag: central Syncthing configurator routes and UI
 
         # Logging Configuration
         self.LOG_LEVEL: str = log_level
@@ -172,10 +171,14 @@ class Config:
         if self.LOG_DB_RETENTION_DAYS <= 0:
             errors.append(f"LOG_DB_RETENTION_DAYS must be a positive number of days, got {self.LOG_DB_RETENTION_DAYS}.")
 
+        if self.SYNC_MODE == "periodic":
+            logger.warning("SYNC_MODE=periodic is deprecated and will be removed in a future release. Use SYNC_MODE=watch (the default).")
+
         read_only_dirs = [d for d in self.sync_dirs if d.exists() and not os.access(d, os.W_OK)]
         if read_only_dirs:
             logger.warning(f"Sync folder(s) not writable: {', '.join(map(str, read_only_dirs))}. Running push-only.")
             self.PUSH_ONLY = True
+            self.PUSH_ONLY_BECAUSE = f"a sync folder is read-only ({', '.join(d.name for d in read_only_dirs)})"
 
         # Validate platform mapping file (optional - will fallback to exact matching)
         if (self.PLATFORM_MAP_PATH is not None) and (not self.PLATFORM_MAP_PATH.exists()):

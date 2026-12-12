@@ -18,8 +18,10 @@ from .cores import MINUI_TAGS, RETROARCH_FOLDERS, core_of, normalize_core
 from .games_class import Game, SaveFile, SaveState, paired_romm, state_slot
 from .library_classes import LibraryScanner
 from .snapshots import SnapshotSync
+from .romm_api_func import romm_stamp
 from .request_errors import describe_rejection, describe_request_error, rejection_detail
 from .syncthing import SyncthingResolver
+from .syncthing_setup import subdirs
 
 if TYPE_CHECKING:
     from .snapshots import Plan
@@ -27,11 +29,6 @@ if TYPE_CHECKING:
 
 def iso(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
-
-
-def romm_stamp(updated_at: datetime) -> str:
-    # upload responses carry microseconds but later GETs return whole seconds, so compare at second precision
-    return updated_at.replace(microsecond=0).isoformat()
 
 
 def romm_fields(response: dict, uploaded_hash: str) -> dict:
@@ -68,6 +65,14 @@ class TwoWaySync:
         self.touched_rom_ids: set[int] = set()
         self.run_id: int | None = None
 
+    @property
+    def degraded(self) -> str | None:
+        """Why the app must change nothing right now (sync, pulls, edits), or None. Add each condition that makes the state untrustworthy here."""
+        if self.store.tracked_files() and not any(subdirs(folder) for folder in self.cfg.sync_dirs):
+            return ("The sync folders are empty, but the sync history remembers files. They may be unmounted or deleted, "
+                    "so nothing is synced until the folders return or the sync DB is re-baselined.")
+        return None
+
     # region runs
     def begin_run(self, trigger: str) -> None:
         self.run_id = self.store.start_run(trigger)
@@ -94,7 +99,7 @@ class TwoWaySync:
         return self.romm_hashes[cache_key]
 
     def verdict(self, rom_id: int, kind: str, local: SaveFile | SaveState, romm: SaveFile | SaveState) -> str | None:
-        """"conflict" (both sides changed since the last sync), "pull" (only RomM changed), "push" (only the local copy
+        """"conflict" (both sides changed since the last sync), "pull" (only RomM changed; in push-only a "conflict"), "push" (only the local copy
         changed), "differs" (different content and no sync history to say which side is right) or None.
         Changes are content changes (md5), never mtimes, which a device can get wrong."""
         local_hash = file_md5(local.path)
@@ -116,7 +121,7 @@ class TwoWaySync:
         if local_changed and romm_changed:
             return "conflict"
         if romm_changed:
-            return "pull"
+            return "pull" if self.writable else "conflict"  # push-only can't pull, so RomM's change is for the user to settle
         return "push" if local_changed else None
     # endregion
 

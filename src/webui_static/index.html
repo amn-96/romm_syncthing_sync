@@ -34,13 +34,11 @@
       <span class="bar-last" id="bar-last"></span>
       <span class="pill push-only" id="bar-push-only" hidden></span>
       <div class="bar-tools">
-      <a class="romm-link" id="bar-romm" target="_blank" rel="noopener" data-tip="Open RomM" aria-label="Open RomM">
-        <span class="romm-icon"><img src="" alt="" />
-        <!-- Tabler Icons "external-link" (MIT) -->
-        <svg class="ext" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6" /><path d="M11 13l9 -9" /><path d="M15 4h5v5" />
-        </svg></span>
-      </a>
+      <!-- Tabler Icons "layout-grid" (MIT) -->
+      <button class="tools-toggle" id="tools-toggle" type="button" data-tip="Tools" aria-label="Tools" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z" /><path d="M14 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z" /><path d="M4 15a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z" /><path d="M14 15a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z" />
+        </svg></button>
       <button class="theme-switch bar-theme" id="bar-theme" type="button" role="switch" aria-label="Dark mode" aria-checked="true"></button>
       <div id="bar-menu">
         <button class="pill menu-toggle" id="menu-toggle" aria-label="Maintenance" data-tip="Maintenance" aria-expanded="false"></button>
@@ -67,6 +65,8 @@
   </div>
 
   <div class="menu-panel" id="menu-panel" hidden></div>
+  <div class="menu-panel tools-panel" id="tools-panel" hidden></div>
+  <div class="coach" id="coach" hidden></div>
   <button class="update-pop" id="update-pop" hidden></button>
   <div id="modal-root"></div>
   <div id="toast" class="toast"></div>

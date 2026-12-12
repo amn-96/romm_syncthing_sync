@@ -116,12 +116,13 @@ class SyncOrchestrator:
         
         return srv, lcl
 
-    def _fetch_romm_data(self, games: List[Game]) -> None:
+    def _fetch_romm_data(self, games: List[Game]) -> List[tuple[Game, Exception]]:
         """Fetch current saves and states from ROMM for given games.
 
-        Args:
-            games: List of games to fetch ROMM state for
+        Returns:
+            The games whose fetch failed, with the error. Their RomM lists are stale, so they must not be pushed.
         """
+        fetch_failed = []
         for game in games:
             SYNC_PROGRESS.advance()
             if game.is_matched:
@@ -135,24 +136,29 @@ class SyncOrchestrator:
                     pass
                 except Exception as e:
                     logger.exception(f"Failed to fetch ROMM data for {game.name}: {e}")
+                    fetch_failed.append((game, e))
+        return fetch_failed
 
     @staticmethod
-    def _push_local_to_romm(games: List[Game], force: bool, engine: TwoWaySync | None = None) -> tuple[List[Game], List[tuple[Game, Exception]]]:
+    def _push_local_to_romm(games: List[Game], force: bool, engine: TwoWaySync | None = None,
+                            fetch_failed: List[tuple[Game, Exception]] = ()) -> tuple[List[Game], List[tuple[Game, Exception]]]:
         """Push local saves and states to ROMM.
 
         Args:
             games: List of games to sync to ROMM
+            fetch_failed: games whose RomM fetch failed; they are skipped and counted as failed
 
         Returns:
             Tuple of (successful_games, failed_games_with_errors)
         """
         successful = []
-        failed = []
+        failed = list(fetch_failed)
+        skipped = {id(game) for game, _ in fetch_failed}
         snapshots_pushed = 0
 
         for game in games:
             SYNC_PROGRESS.advance()
-            if game.is_matched:
+            if game.is_matched and id(game) not in skipped:
                 logger.debug(f"Pushing local save data for {game.name} to ROMM.")
                 try:
                     plan = engine.snapshots.plan(game) if engine else None
@@ -170,6 +176,13 @@ class SyncOrchestrator:
         if snapshots_pushed:
             logger.info(f"Pushed {plural(snapshots_pushed, 'snapshot')} to RomM")
         return successful, failed
+
+    def _halted(self) -> SyncResult | None:
+        """A failed result in place of a sync while the engine is degraded: nothing is read, pushed, pulled or recorded."""
+        if self.engine and (reason := self.engine.degraded):
+            logger.warning(f"[DEGRADED] Sync skipped: {reason}")
+            return SyncResult(error_message=reason)
+        return None
 
     def _record_run(self, games: List[Game], failed: list, partial: bool, unmatched: List[Game] = ()) -> None:
         """Snapshot the library into the DB after a sync pass. Games pushed or pulled are re-fetched so the snapshot shows RomM's new state.
@@ -258,6 +271,8 @@ class SyncOrchestrator:
     def pull_from_romm(self, layout: dict[str, str] | None = None) -> SyncResult:
         """Scheduled pull (watch mode): nothing else notices changes made on the RomM side. Never pushes.
         With `layout`, the onboarding fill: RomM files land in that layout, core folders created as needed."""
+        if halted := self._halted():
+            return halted
         logger.info("---------- Starting pull from ROMM ----------")
         result = SyncResult()
         try:
@@ -282,6 +297,8 @@ class SyncOrchestrator:
         Returns:
             SyncResult with details of the operation
         """
+        if halted := self._halted():
+            return halted
         logger.info("---------- Starting full sync ----------")
         result = SyncResult()
 
@@ -310,11 +327,11 @@ class SyncOrchestrator:
 
             # Step 1: Fetch current ROMM state
             logger.info(f"[FULLSYNC] Fetching ROMM data for {len(matched_games)} games")
-            self._fetch_romm_data(matched_games)
+            fetch_failed = self._fetch_romm_data(matched_games)
 
             # Step 2: Push local to ROMM
             logger.info(f"[FULLSYNC] Syncing local data to ROMM for {len(matched_games)} games")
-            successful, failed = self._push_local_to_romm(matched_games, force=force_sync, engine=self.engine)
+            successful, failed = self._push_local_to_romm(matched_games, force=force_sync, engine=self.engine, fetch_failed=fetch_failed)
             failed = pull_failed + failed
             if self.engine:
                 self._record_run(matched_games, failed, partial=False, unmatched=unmatched_games)
@@ -356,6 +373,8 @@ class SyncOrchestrator:
         3. Fetches their current ROMM state
         4. Pushes local changes to ROMM
         """
+        if halted := self._halted():
+            return halted
         logger.info("---------- Starting watchdog sync ----------")
 
         # First, refresh the romm library.
@@ -393,10 +412,10 @@ class SyncOrchestrator:
             logger.info(f"[WATCHDOGSYNC] Syncing save data for {len(games_to_sync)} games...")
 
             # Fetch current ROMM state
-            self._fetch_romm_data(games_to_sync)
+            fetch_failed = self._fetch_romm_data(games_to_sync)
 
             # Step 3: Push local to ROMM
-            successful, failed = self._push_local_to_romm(games_to_sync, force=self.app_cfg.FORCE_PUSH_SYNC, engine=self.engine)
+            successful, failed = self._push_local_to_romm(games_to_sync, force=self.app_cfg.FORCE_PUSH_SYNC, engine=self.engine, fetch_failed=fetch_failed)
             if self.engine:
                 self._record_run(games_to_sync, failed, partial=True)
 
