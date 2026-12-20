@@ -9,6 +9,7 @@ Detailed setup and reference for RomM-Syncthing-Sync. For how sync decisions and
   - [Single sync folder](#single-sync-folder)
   - [Separate save and state parents](#separate-save-and-state-parents)
   - [Sorting by core and content directory](#sorting-by-core-and-content-directory)
+  - [Standalone Emulators](#standalone-emulators)
 - [Sync mode](#sync-mode)
 - [Optional variables](#optional-variables)
 - [Platform mapping](#platform-mapping)
@@ -129,6 +130,11 @@ If you also sort your saves and/or states by core (**in addition to "by content 
 Recommended: sort **states** by core, and keep **saves** flat in the platform folder. States only load in the core that wrote them, so the core folder keeps them apart and is sent to RomM as their emulator. Saves work across a platform's cores, so one flat folder can be shared into every device's layout. Saves sorted by core are supported too, but then each core folder only reaches devices running that same core.
 
 (This was added in `1.6.0` to try and mitigate the quagmire of syncthing folder-fu needed for CFW's that are irritatingly opinionated on how they layout saves and states *cough* muos pickles *cough*.)
+
+### Standalone Emulators
+
+- `STANDALONE_EMU_SYNC_FOLDER`
+    - Optional. Host folder of platform folders for emulators with their own save layout. Bind mount it at `/external_emu` (`- ${STANDALONE_EMU_SYNC_FOLDER}:/external_emu`). Platform folder names follow [Platform mapping](#platform-mapping). Saves are pushed to RomM and the folder is only read. See [Standalone emulator support](docs/STANDALONE_EMULATOR_SUPPORT.md).
 
 ## Sync mode
 

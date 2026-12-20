@@ -114,6 +114,7 @@ class RetroGameServer:
             'fs_size_bytes': int,
             'sha1_hash': str,
             'platform_display_name': str,
+            'igdb_id': int,
             'path_cover_small': str
         }
         file_columns = ("id", "file_name", "category", "sha1_hash", "missing_from_fs")  # a ROM's file keys its snapshot channel
@@ -207,14 +208,15 @@ class LocalLibrary:
             except Exception as e:
                 logger.exception(f"Could not rescan {game.name} in {sync_dir}: {e}")
 
-    def build_local_library(self):
+    def build_local_library(self, only: List[Path] | None = None):
         """Scan local (syncthing or otherwise) folder and build local game catalog. Public class method.
         Aggregates all save files and state files for each game into a single Game object that is then matched to a romm server-side entry. 
         Game name is derived from base filename. Assumes that ROM's in ROMM are the same as that of the savefiles in the local library.
+        `only` scans just those folders, for one added after the first build.
         """
 
         # Iterate through platform directories within each sync_folder
-        for sync_dir in self.sync_folders:
+        for sync_dir in only or self.sync_folders:
             for platform_dir in sync_dir.iterdir():
                 if not platform_dir.is_dir() or platform_dir.name.startswith("."):  # Syncthing's .stversions, .stfolder
                     continue
@@ -400,10 +402,13 @@ class LibraryScanner:
     # EmulatorJS (RomM web player) names saves "Game [2025-08-08 00-06-19-138].srm"
     WEBPLAYER_STAMP = re.compile(r" \[\d{4}-\d{2}-\d{2}[ _]\d{2}-\d{2}-\d{2}(?:-\d{3})?\]$")
 
+    # Tokens a core inserts between game name and save extension: Dreamcast VMU "Game.A1.bin" (port letter + slot), DOSBox Pure "Game.pure.zip"
+    CORE_SAVE_TOKEN = re.compile(r"\.(?:[A-D]\d|pure)$", re.IGNORECASE)
+
     @staticmethod
     def _game_key(stem: str) -> str:
-        """Game name for grouping and RomM matching: no web-player timestamp, no ROM extension."""
-        stem = LibraryScanner.WEBPLAYER_STAMP.sub("", stem)
+        """Game name for grouping and RomM matching: no web-player timestamp, core save token or ROM extension."""
+        stem = LibraryScanner.CORE_SAVE_TOKEN.sub("", LibraryScanner.WEBPLAYER_STAMP.sub("", stem))
         rom_name, dot, extension = stem.rpartition(".")
         return rom_name if dot and rom_name and extension.lower() in LibraryScanner.ROM_EXTENSIONS else stem
 

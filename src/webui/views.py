@@ -25,7 +25,8 @@ PUSH_ONLY = "Push-only mode is on, so the sync folders can't be changed."
 IMAGE = "amn-96/romm_syncthing_sync"  # ghcr.io image, and the GitHub repo its releases are on
 RELEASE_TAG = re.compile(r"\d+\.\d+\.\d+")
 # Notices of new features, shown atop Needs You (share-wizard-3.0.0: as a coachmark on Tools) until dismissed, with when each applies. Their text is in app.js.
-FEATURE_NOTICES = {"snapshots-2.7.0": lambda cfg: not cfg.ROMM_SNAPSHOTS_SET, "share-wizard-3.0.0": lambda cfg: True}
+FEATURE_NOTICES = {"snapshots-2.7.0": lambda cfg: not cfg.ROMM_SNAPSHOTS_SET, "external-emu-3.1.0": lambda cfg: not cfg.EXTERNAL_EMU_DIR,
+                   "share-wizard-3.0.0": lambda cfg: True}
 DISMISSIBLE_WARNINGS = {"unauthenticated", "periodic_deprecated"}  # a warning not listed here stays until its cause is fixed
 
 

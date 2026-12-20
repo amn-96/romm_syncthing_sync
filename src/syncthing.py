@@ -64,7 +64,9 @@ class SyncthingResolver:
 
     def _lookup(self, file_path: Path) -> tuple[str, str] | None:
         """Uncached modifier; remembers the first root that finds a file in each sync dir."""
-        sync_dir = next(d for d in self._candidates if file_path.is_relative_to(d))
+        sync_dir = next((d for d in self._candidates if file_path.is_relative_to(d)), None)
+        if sync_dir is None:  # staged external-emulator files live outside the Syncthing folders
+            return None
         relative = PurePosixPath(file_path.relative_to(sync_dir))
         for root in [self.roots[sync_dir]] if sync_dir in self.roots else self._candidates[sync_dir]:
             answers = self._db_answers(root / relative)

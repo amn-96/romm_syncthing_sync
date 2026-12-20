@@ -1,6 +1,21 @@
 # Changelog
 
-## [v3.0.0] - 2026-12-12
+## [3.1.0] - 2026-12-19
+No migration needed. Off unless `STANDALONE_EMU_SYNC_FOLDER` is set.
+
+### Added
+- **Switch saves from Peanuts Native** (push-only). Each game's save folder is zipped and pushed to RomM as a save tagged `PeanutsNative`, named after the game's ROM. RomM has no Switch emulator, so nothing is written back.
+  - Set `STANDALONE_EMU_SYNC_FOLDER` to a folder of platform folders, like the sync folders. One named in the `switch` mapping (`switch`, `ns`, `peanuts_native`, ...) holds Peanuts' saves, one dir per title ID. Mounted at `/external_emu`.
+  - A game is matched to its Switch ROM by the `[title ID]` tag in the ROM's file name, otherwise by game name from a bundled title list. It goes to the base game, not an update. Unmatched games show in Needs You.
+  - A game still being written to is skipped until it settles. `.lock` and `.work` folders are ignored.
+  - Title list: [Peanuts Native](https://github.com/igawa6/peanuts-native) (GPL-3.0-or-later), see [NOTICE](NOTICE). Update it with `scripts/refresh_switch_titles.py`.
+  - A dismissable notice in Needs You explains the setup until `STANDALONE_EMU_SYNC_FOLDER` is set.
+
+### Fixed
+- Save names with a core's token before the extension now match their game: Dreamcast VMU slots (`Game.A1.bin`) and DOSBox Pure (`Game.pure.zip`). [Forgejo #98, Github #40]
+- **Share Wizard repairs a half-finished setup on re-run.** A muOS share left paused without its ignore patterns gets them and is un-paused. A whole-root share missing the `/.romm-sync-*` ignore gets it, so anchor folders stop syncing to devices. Your own ignore patterns are kept, and a folder you paused with all patterns present stays paused. [Forgejo #96]
+
+## [3.0.0] - 2026-12-12
 No migration needed. Full notes: [docs/v3_release.md](docs/v3_release.md).
 
 ### Added

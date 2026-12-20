@@ -21,6 +21,7 @@ OTHER_RETROARCH_CORES = {
     "duckstation", "mesen", "mesen_s", "bsnes_hd_beta", "snes9x2002", "snes9x2005", "snes9x2005_plus", "snes9x2010",
     "gearboy", "sameboy", "tgbdual", "vbam", "vba_next", "flycast", "dolphin", "citra", "kronos", "blastem", "gearsystem",
     "potator", "mame", "genesis_plus_gx_wide", "fmsx", "bluemsx", "fuse", "quicknes", "stella", "geargrafx",
+    "PeanutsNative",  # not a core: the folder external_emu stages Peanuts saves in, tagged with this exact name in RomM
 }
 
 # MinUI/NextUI system tags. A RomM client on those devices (Grout) sends the save's folder name, which is the system pak's
@@ -77,6 +78,7 @@ CORE_ALIASES = {
     "fake_08": "fake08",
     "tgb_dual": "tgbdual",
     "vba_m": "vbam",
+    "peanutsnative": "PeanutsNative",
 }
 
 

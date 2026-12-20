@@ -20,6 +20,7 @@ from .two_way_sync import TwoWaySync
 from .snapshots import SnapshotBlocked
 from .library_classes import LocalLibrary, RetroGameServer, LibraryScanner
 from .config import get_config, METADATA_FILE_FILTERS
+from .external_emu.switch_peanuts import TITLE_ID, is_switch_folder, load_titles, stage, stage_game
 from watchdog.events import FileSystemEventHandler
 
 
@@ -110,11 +111,31 @@ class SyncOrchestrator:
         lcl.build_local_library()
         if progress:
             progress.start(len(lcl.games))
+        local_platforms = lcl.platform_folders() | ({"switch"} if app_cfg.EXTERNAL_EMU_DIR else set())
         srv = RetroGameServer.build_romm_library(app_cfg.ROMM_CREDENTIALS, on_page=progress and progress.romm_page,
-                                                 local_platforms=lcl.platform_folders(), unmatched_level=unmatched_level)
+                                                 local_platforms=local_platforms, unmatched_level=unmatched_level)
+        if app_cfg.EXTERNAL_EMU_DIR:
+            staging_dir = app_cfg.external_staging_dir
+            staging_dir.mkdir(parents=True, exist_ok=True)
+            stage(app_cfg.EXTERNAL_EMU_DIR, staging_dir, srv.library, load_titles(), srv.get_romm_platform)
+            lcl.sync_folders.append(staging_dir)
+            lcl.build_local_library(only=[staging_dir])
         LibraryScanner.match_to_romm(list(lcl.games.values()), srv, unmatched_level)
         
         return srv, lcl
+
+    def _restage_external(self, event_paths: List[Path]) -> List[Path]:
+        """Events under an external emulator's switch platform folder become the staged zip of their game; anything else under the external dir is dropped."""
+        external_dir = self.app_cfg.EXTERNAL_EMU_DIR
+        external_events = [path for path in event_paths if external_dir and path.is_relative_to(external_dir)]
+        game_dirs = set()
+        for path in external_events:
+            platform_folder, title_id = (path.relative_to(external_dir).parts + ("", ""))[:2]
+            if is_switch_folder(platform_folder, self.srv.get_romm_platform) and TITLE_ID.match(title_id) and (external_dir / platform_folder / title_id).is_dir():
+                game_dirs.add(external_dir / platform_folder / title_id)
+        titles = load_titles()
+        staged = [stage_game(game_dir, self.app_cfg.external_staging_dir, self.srv.library, titles) for game_dir in sorted(game_dirs)]
+        return [path for path in event_paths if path not in external_events] + [path for path in staged if path]
 
     def _fetch_romm_data(self, games: List[Game]) -> List[tuple[Game, Exception]]:
         """Fetch current saves and states from ROMM for given games.
@@ -208,7 +229,7 @@ class SyncOrchestrator:
     def _managed_platforms(self) -> dict[str, str]:
         """Map RomM platform slug -> local folder name for every platform folder under the sync dirs."""
         managed = {}
-        for sync_dir in self.lcl.sync_folders:
+        for sync_dir in (d for d in self.lcl.sync_folders if d != self.app_cfg.external_staging_dir):  # staged saves are push-only
             for platform_dir in sync_dir.iterdir():
                 if platform_dir.is_dir() and not any(f in platform_dir.name for f in METADATA_FILE_FILTERS):
                     managed.setdefault(self.srv.get_romm_platform(platform_dir.name) or platform_dir.name, platform_dir.name)
@@ -397,6 +418,8 @@ class SyncOrchestrator:
             for p, t in zip(event_paths, event_types):
                 logger.debug(f"[WATCHDOGSYNC] --- File: {p}, Type: {t}")
             
+            event_paths = self._restage_external(event_paths)
+
             # Extract the games using the file paths recorded by watchdog
             logger.info(f"[WATCHDOGSYNC] Processing {len(event_paths)} file change events...")
             games_to_sync = self.lcl.update_from_watchdog_events(

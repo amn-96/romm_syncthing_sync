@@ -168,8 +168,14 @@ xbox-series-x-and-s:
   - xbox-series-x-and-s
 
 switch:
+  - ns
+  - nintendoswitch
   - switch
+  - peanuts_native
   - nintendo_switch
+  - nintendo-switch
+  - peanuts-native
+  - switch-peanuts-native
 
 # === ARCADE ===
 arcade:
