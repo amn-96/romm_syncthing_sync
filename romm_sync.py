@@ -103,7 +103,8 @@ def run_watch_sync(srv, lcl, engine):
     AppExit.watchdog(sync_manager=sync_manager, observer_stop_callback=observer.stop, pull_manager=pull_manager)  # register the exit signal handler
 
     # Determine which directories to watch
-    watch_dirs = lcl.sync_folders
+    app_cfg = get_config()
+    watch_dirs = [*app_cfg.sync_dirs, *filter(None, [app_cfg.EXTERNAL_EMU_DIR])]  # not the staging dir: our own zips must not trigger syncs
 
     # Schedule observer for each directory
     for watch_dir in watch_dirs:

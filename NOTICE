@@ -1,0 +1,6 @@
+Third-party data
+
+src/external_emu/data/switch_peanuts_titles.tsv
+  Switch title IDs and game names, trimmed from peanuts/games.tsv in Peanuts Native
+  (https://github.com/igawa6/peanuts-native), Copyright Peanuts Native contributors,
+  licensed GPL-3.0-or-later. Refresh with scripts/refresh_switch_titles.py.

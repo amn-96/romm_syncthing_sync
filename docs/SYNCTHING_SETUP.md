@@ -144,7 +144,7 @@ Your saves and states roots hold everything, laid out as `<root>/<platform>/[<co
 - Accept shares on a device when you give its own Syncthing URL and API key (for RetroArch 1:1, also its folders).
 - Turn on staggered versioning where a share has none: 30 days on the central Syncthing, and 14 days on the device when **File Versioning** is ticked. Existing versioning is never changed.
 - Put its shares in the Syncthing folder group named by `SYNCTHING_SYNC_FOLDER_GROUP` (default `RomM-Syncthing-Sync`; empty for none). Shares already in a group keep it. Folder groups need Syncthing 2.1+ and are ignored by older versions.
-- Start a new muOS Pickles share on the device with ignore patterns for Pickles' sidecar files (`*.sum`, `*.bk*`, `*.state*`, `*.png`, and similar). If you accept a share by hand, add those yourself.
+- Start a new muOS Pickles share on the device with ignore patterns for Pickles' sidecar files (`*.sum`, `*.bk*`, `*.state*`, `*.png`, and similar). A share is created paused and un-paused once the patterns are in. A share you accepted by hand gets the missing patterns on the next Apply; your own patterns are kept.
 - With no devices paired, create the shares for devices you add later ("Server only").
 
 **It can't**
@@ -177,6 +177,7 @@ Each entry is a situation and what the wizard does about it.
 - **A handheld that can't be reached.** The server and the other devices still get everything. The device's problem is listed, for example "Connection error: Odin unreachable at http://odin:8384. Its shares weren't accepted." or "403 Forbidden: Brick rejected the API key. Its shares weren't accepted." Run Apply again once it is fixed.
 - **Syncthing refuses a share during Apply.** The wizard stops with the error and "Some changes may already be applied." An empty server folder it just created for that share is removed again. Earlier changes stay.
 - **Running Apply again.** Safe. Shares already in place are left unchanged, on the server and the device. Run it again after a device accepts a share, a core folder appears, or you remove a clashing share.
+- **A step failed after the share was created.** Run Apply again. A muOS share left paused with no ignore patterns (the device went to sleep mid-setup) gets its missing patterns and is un-paused. A whole-root share missing its `/.romm-sync-*` ignore gets it. A share you paused yourself that already has every pattern stays paused.
 - **Closing the wizard.** Close, Escape or a click outside asks "Are you sure you want to exit?" and, if confirmed, resets every pick. Opened from Tools, closing on the first step skips the question. Folders the Library step already created stay, and Back can't go past that point.
 - **The fill finds a file already there.** An existing file with the same name but different contents is left alone and shows up in Needs You. A RomM file whose bytes are already in the folder under another name (a web player or Grout upload) is not downloaded again.
 - **Push-only mode.** The wizard can't create folders, so the Layout step fails and an Apply that needs a new server folder is refused. Root paths can't be verified either (see above).

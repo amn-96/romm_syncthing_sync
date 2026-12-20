@@ -183,6 +183,13 @@ const FEATURE_NOTICES = {
       <p>Set <code>ROMM_SNAPSHOTS=True</code> in your <code>.env</code> to migrate to this sync strategy and optionally, label your channel with
       <code>ROMM_SYNC_CHANNEL_NAME="{your_awesome_name}"</code>.</p>`,
   },
+  "external-emu-3.1.0": {
+    title: "New in 3.1.0: Switch saves from Peanuts Native",
+    body: `<p>Support for syncing Switch saves from <a href="https://github.com/igawa6/peanuts-native" target="_blank" rel="noopener">Peanuts Native</a>.
+      Create a new directory on your server for "standalone emulators" (more to come!), set <code>STANDALONE_EMU_SYNC_FOLDER</code> in your <code>.env</code>
+      to it, and add this bind mount to your compose file to use this feature:</p>
+      <p><code>- \${STANDALONE_EMU_SYNC_FOLDER}:/external_emu</code></p>`,
+  },
 };
 const SHARE_WIZARD_NOTICE = "share-wizard-3.0.0";  // a FEATURE_NOTICES entry shown as the Tools coachmark, not as a card
 // A dismissable card atop Needs You: the title shares its line with Dismiss, so the body gets the full width

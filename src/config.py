@@ -40,6 +40,7 @@ class Config:
                  save_sync_dir: Path | None = Path("/syncdata/saves") if os.getenv("SAVE_SYNC_FOLDER") else None,   # docker bind mount
                  state_sync_dir: Path | None = Path("/syncdata/states") if os.getenv("STATE_SYNC_FOLDER") else None,  # docker bind mount
                  all_sync_dir: Path | None = Path("/syncdata") if os.getenv("ALL_SYNC_FOLDER") else None,  # docker bind mount
+                 external_emu_dir: Path | None = Path("/external_emu") if os.getenv("STANDALONE_EMU_SYNC_FOLDER") else None,  # docker bind mount
                  watchdog_delay_seconds: int = int(os.getenv("WATCHDOG_DELAY_SECONDS", "60")),
                  sync_mode: str = os.getenv("SYNC_MODE", "watch"),
                  full_initial_sync: str = os.getenv("FULL_INITIAL_SYNC", "true").lower(),
@@ -71,6 +72,7 @@ class Config:
         self.SAVE_SYNC_DIR: Path | None = save_sync_dir
         self.STATE_SYNC_DIR: Path | None = state_sync_dir
         self.ALL_SYNC_DIR: Path | None = all_sync_dir
+        self.EXTERNAL_EMU_DIR: Path | None = external_emu_dir  # emulators with their own save layout; staged into DATA_DIR, never a sync folder
         self.SYNC_MODE: str = sync_mode
         self.FULL_INITIAL_SYNC: str = full_initial_sync  # "true", "false", or "force" for initial only
         self.FORCE_PUSH_SYNC: bool = force_push_sync  # for normal sync functionality
@@ -129,12 +131,23 @@ class Config:
             dir_errors.append(f"STATE_SYNC_DIR does not exist: {self.STATE_SYNC_DIR}")
         if self.ALL_SYNC_DIR and not self.ALL_SYNC_DIR.exists():
             dir_errors.append(f"ALL_SYNC_DIR does not exist: {self.ALL_SYNC_DIR}")
+        if self.EXTERNAL_EMU_DIR and not self.EXTERNAL_EMU_DIR.exists():
+            dir_errors.append(f"EXTERNAL_EMU_DIR does not exist: {self.EXTERNAL_EMU_DIR}")
         
         return dir_errors
 
     @property
     def sync_dirs(self) -> list[Path]:
         return [d for d in (self.SAVE_SYNC_DIR, self.STATE_SYNC_DIR, self.ALL_SYNC_DIR) if d]
+
+    @property
+    def external_staging_dir(self) -> Path | None:
+        return self.DATA_DIR / "external_emu" if self.EXTERNAL_EMU_DIR else None
+
+    @property
+    def scan_dirs(self) -> list[Path]:
+        """Folders holding saves and states, staged external-emulator saves included."""
+        return [*self.sync_dirs, *filter(None, [self.external_staging_dir])]
 
     @property
     def webui_open(self) -> bool:

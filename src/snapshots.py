@@ -126,7 +126,7 @@ class SnapshotSync:
         """The game's saves and its states by core and slot, read from the sync folders with the library scan's filters.
         Unlike Game.local_state_files this keeps a state of the same name in several core folders."""
         saves, states = [], {}
-        for sync_dir in self.cfg.sync_dirs:
+        for sync_dir in self.cfg.scan_dirs:
             platform_dir = sync_dir / game.platform
             if not platform_dir.is_dir():
                 continue

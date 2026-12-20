@@ -48,7 +48,10 @@ Gaming Devices (RetroArch, etc.)
 Download `docker-compose.yml`, `.env.example`, and `platform_mapping.yaml` to a directory of your choice. Rename `.env.example` to `.env` and set `env_file: .env` in the compose file (it works as written too). The compose file pulls the latest image and should not need other edits; everything is configured in `.env`.
 
 ## Supported Folder Structures
-I wrote this mainly for my uses, so it's probably not taking every possible folder structure into account. It supports two specific settings in RetroArch's `Saving` menu.
+I wrote this mainly for my uses, so it's probably not taking every possible folder structure into account.
+
+### RetroArch
+It supports two specific settings in RetroArch's `Saving` menu.
 
 **Recommended: saves by content directory, states by content directory and core.** In RetroArch, turn on "Sort Save Files into Folders by Content Directory", and both "Sort Save States into Folders by Content Directory" and "by Core Name". Saves (`.srm`) work in any core of a platform, so one flat folder per platform serves every device, including firmware that keeps saves per core (MinUI, NextUI, muOS Pickles). States only load in the core that wrote them, so they need the core folder.
 
@@ -72,7 +75,17 @@ Saves and states can also share one parent folder (`ALL_SYNC_FOLDER`). Either wa
 ```
 See the [Configuration Guide](CONFIGURATION_GUIDE.md#sync-folder-layouts) for the single vs separate parent layouts and [possible incompatibilities](CONFIGURATION_GUIDE.md#possible-incompatibilities).
 
-The implicit assumption is that the game files (ROMs, with one M) on your device are *already* the same files as the ROMs in your RomM library. Set up your RomM library before trying to run this app. If your platform folder names differ from RomM's, see [Platform mapping](CONFIGURATION_GUIDE.md#platform-mapping).
+### Standalone Emulators
+Beginning with v3.1.0, RomM-Syncthing-Sync will sync save data from standalone emulators into RomM as well. Since each of these emulators use non-standard directory structures, this feature requires a special third folder to be bind mounted into the container (`- ${STANDALONE_EMU_SYNC_FOLDER}:/external_emu`). Within that folder, the same platform matching rules via `platform_mapping.yaml` will apply, and the app has special logic for all supported standalone emulators. 
+
+Currently supported: 
+- Switch via [Peanuts Native](https://github.com/igawa6/peanuts-native). 
+
+More of these are coming as I get around to them.
+
+### Assumptions 
+
+The implicit assumption is that the game files (ROMs, with one M) on your device are *already* the same files as the ROMs in your RomM library (this can be a bit more flexible with standalone emulators but YMMV). Set up your RomM library before trying to run this app. If your platform folder names differ from RomM's, see [Platform mapping](CONFIGURATION_GUIDE.md#platform-mapping).
 
 ## Default configuration
 By default the app runs in `watch` mode: a full sync at startup, then incremental syncs 60 seconds after file activity stops, plus a check of RomM for changes made on its side every 30 minutes. The Web UI is on port 8080 and the history database lives in `DATA_DIR`.
@@ -82,17 +95,20 @@ A minimal `.env`:
 ROMM_URL=http://RomM-app:8000
 ROMM_AUTH_TYPE=api
 ROMM_API_TOKEN=your-token
+ROMM_SNAPSHOTS=true  # this default to false so a migration is not forced. Will start defaulting to true in 3.2.0.
 
 # Either these two...
 SAVE_SYNC_FOLDER=/path/to/saves
 STATE_SYNC_FOLDER=/path/to/states
-# ...or just ALL_SYNC_FOLDER=/path/to/saves-and-states (not both)
+# ...or just ALL_SYNC_FOLDER=/path/to/saves-and-states -- this is supported instead of both folders for sync but not recommended for best results with the automatic syncthing configurator
+# Optional: saves from standalone emulators (Switch via Peanuts Native). Also uncomment its mount in docker-compose.yml.
+# STANDALONE_EMU_SYNC_FOLDER=/path/to/standalone_emu
 
 PLATFORM_MAP_FILE=./platform_mapping.yaml
 DATA_DIR=./romm_sync_data
 
-# Central Syncthing (recommended): the Share Wizard connects with these,
-# and the web UI shows which device changed each file
+# Central Syncthing: Required for the Syncthing Share Wizard and recommended either way.
+# If connected, the web UI can track which device changed each save on each sync event.
 SYNCTHING_URL=http://syncthing:8384
 SYNCTHING_API_KEY=your-syncthing-api-key
 
@@ -158,6 +174,8 @@ With a two-way sync, this application now has the potential to *delete your save
 
 ### Not affiliated with RomM
 romm_sync is an unofficial, independent companion for [RomM](https://romm.app). It is not affiliated with, endorsed by, or part of the RomM project. The RomM logo shown in the web UI's Tools menu links to your own RomM instance and is used unmodified under the [RomM brand guidelines](https://docs.romm.app/5.4.0/about/brand-guidelines/) to show that this tool integrates with RomM.
+
+Third-party data and credits: see [NOTICE](NOTICE).
 
 ## This is *still* not a full RomM client
 It syncs saves between your Syncthing library and RomM, and the [Share Wizard](docs/SYNCTHING_SETUP.md) can set up Syncthing shares for your devices, whether you're starting fresh or already have a setup. It doesn't launch games or manage ROMs; use RomM or clients like Grout and Argosy for that.

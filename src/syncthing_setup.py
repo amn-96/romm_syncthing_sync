@@ -567,12 +567,21 @@ class SyncthingSetup:
                                                      "label": folder["label"], "path": folder["path"], "overlaps": hits}
         return list(found.values())
 
+    def add_ignores(self, folder_id: str, patterns: list[str]) -> bool:
+        """Add the `patterns` a folder lacks, keeping the ones it has. Returns whether any were added."""
+        current = (self._call("GET", "/rest/db/ignores", params={"folder": folder_id}) or {}).get("ignore") or []
+        missing = [pattern for pattern in patterns if pattern not in current]
+        if missing:
+            self._call("POST", "/rest/db/ignores", params={"folder": folder_id}, json={"ignore": current + missing})
+        return bool(missing)
+
     def accept(self, units: list[Unit], server_id: str, device_id: str, profile: dict, name: str,
                server_paths: dict[str, str], versioning: bool, group: str) -> tuple[list[str], list[str]]:
         """On the device's own Syncthing: add each planned share under its folder id at the planned path, which is what accepting
         it by hand does. Syncthing pairs it with the server's offer whenever the two connect, so this can run before the offer arrives.
         A share the device already has, by id or by path, is left alone; `server_paths` (folder id -> server path) explains what holds a path.
-        A new share gets the profile's ignore patterns before it first syncs.
+        A new share gets the profile's ignore patterns before it first syncs. A share already there that lacks some of them gets them
+        added, and is un-paused if it is paused (the state a failed earlier run leaves); a paused share with all its ignores is left paused.
         With `versioning`, every planned share on the device, new or already there, gets DEVICE_VERSIONING unless it has versioning.
         A share whose kind has no folder in the profile is left for the user. Returns what was accepted, and what was skipped and why."""
         snap = self.snapshot()
@@ -595,6 +604,10 @@ class SyncthingSetup:
                 if ungrouped(have_ids[unit.folder_id], group):
                     self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json={"group": group})
                     done.append(f"Added {unit.label} to folder group {group} on {name}.")
+                if ignore and self.add_ignores(unit.folder_id, ignore):
+                    if have_ids[unit.folder_id].get("paused"):
+                        self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json={"paused": False})
+                    done.append(f"Restored ignore patterns on {unit.label} on {name}.")
                 continue
             if not bases.get(unit.kind):  # RetroArch 1:1 with no folder given: apply tells the user to accept it on the device
                 continue
@@ -617,7 +630,7 @@ class SyncthingSetup:
                                                              "type": "sendreceive", "devices": devices, "paused": bool(ignore), "group": group,
                                                              **({"versioning": versioned(defaults, DEVICE_VERSIONING)} if versioning else {})})
             if ignore:
-                self._call("POST", "/rest/db/ignores", params={"folder": unit.folder_id}, json={"ignore": ignore})
+                self.add_ignores(unit.folder_id, ignore)
                 self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json={"paused": False})
             have_paths[path] = {"id": unit.folder_id, "label": unit.label}
             done.append(f"Accepted {unit.label} at {path} on {name}.")
@@ -656,7 +669,7 @@ class SyncthingSetup:
                         local.rmdir()
                     raise
                 if not unit.parts:  # a whole-root share would otherwise hand the anchor folders to devices
-                    self._call("POST", "/rest/db/ignores", params={"folder": unit.folder_id}, json={"ignore": [f"/{ANCHOR}*"]})
+                    self.add_ignores(unit.folder_id, [f"/{ANCHOR}*"])
                 done.append(f"Created {unit.label} ({unit.path}).")
                 continue
             current = self._call("GET", f"/rest/config/folders/{unit.folder_id}")
@@ -672,4 +685,6 @@ class SyncthingSetup:
                 done.append(f"Added {unit.label} to folder group {group}.")
             if change:
                 self._call("PATCH", f"/rest/config/folders/{unit.folder_id}", json=change)
+            if not unit.parts and self.add_ignores(unit.folder_id, [f"/{ANCHOR}*"]):
+                done.append(f"Hid the anchor folders from devices on {unit.label}.")
         return done
