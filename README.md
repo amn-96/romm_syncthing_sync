@@ -180,5 +180,27 @@ Third-party data and credits: see [NOTICE](NOTICE).
 ## This is *still* not a full RomM client
 It syncs saves between your Syncthing library and RomM, and the [Share Wizard](docs/SYNCTHING_SETUP.md) can set up Syncthing shares for your devices, whether you're starting fresh or already have a setup. It doesn't launch games or manage ROMs; use RomM or clients like Grout and Argosy for that.
 
-# Known Issues
+##  Known Issues
 See [Known issues](CONFIGURATION_GUIDE.md#known-issues).
+
+## Roadmap/Idea Dump Zone
+
+### General
+- improve conflict detection to try and automate more choices where it makes sense to be opinionated.
+- clearer docs on save formats (i.e to help avoid annoyances caused by wrong settings in external emulators that may write duplicate save files in a different file format back to RA directories. I.e pokedaisy, gba DS etc.
+- (maybe) Batocera support for syncthing configuration wizard (go from an organized dir to Batocera/Knulli’s single lumped folder)
+- UI management of games that didn’t get a match: overrides, ignore lists etc
+
+### RomM Integration
+- option to use Sigil’s metadata to help auto-identify rom’s (?)
+- multiple user support: I’ve been toying with this and have a way with yaml’s and nested folder structures. gonna explore if it makes sense to pursue a unified UI approach I.e user logins maintained by this app that then link to romm
+
+### Standalone Emulators and Platfork Support
+### Solved, not released
+- **Asterwake/Banana Native Switch 2** Similar to peanuts native. I tested this with DK Bananza and OoT, syncing Asterwake (Android) with DKB Recomp and Longshot (Windows) and RomM. Takes some careful settings in Asterwake file export-fu to make it work with Windows recomps too but it’s very doable and already works with RomM same as Peanuts Native.
+- **ARMSX2** Working method to extract game saves out of memory cards and upload to RomM. not tested yet (hence not released): bringing those back into ARMSX2 in the event recovery is needed.
+
+#### Not solved
+- **3DS** Azahar/RF. Faces a similar problem to Eden in that saves are embedded in obscure directories on nand paths. Might be able to make it work. States already work. Plan to look at Thread3d too.
+- **Dolphin** Standalone is probably not gonna happen unless the Dolphin team fixes its scoped storage limitation. I will formally add support for its libretro core.
+- **PC** Droid Deck with its native syncthing support should be possible. GameNative probably not unless you do manual exports. Not tested yet because typically these will use Steam Cloud saves anyway
