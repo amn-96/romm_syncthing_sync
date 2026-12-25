@@ -27,6 +27,7 @@ from watchdog.events import FileSystemEventHandler
 ValidEvent = namedtuple("ValidEvent", ['path', 'type'])
 
 PRUNE_INTERVAL_SECONDS = 24 * 3600
+FETCH_RETRY_DELAYS_SECONDS = (5, 10)
 SYNC_LOCK = threading.Lock()  # held for every sync and every resolve action from the web UI
 
 
@@ -102,6 +103,7 @@ class SyncOrchestrator:
         self.srv = romm_server
         self.engine = engine
         self.app_cfg = get_config()
+        self.settled_rom_ids: set[int] = set()  # games whose sync folder took a snapshot RomM's channel moved to, for the pull pass to record
 
     @staticmethod
     def build_libraries(app_cfg, progress: SyncProgress | None = None, unmatched_level: str = "DEBUG"):
@@ -138,27 +140,34 @@ class SyncOrchestrator:
         return [path for path in event_paths if path not in external_events] + [path for path in staged if path]
 
     def _fetch_romm_data(self, games: List[Game]) -> List[tuple[Game, Exception]]:
-        """Fetch current saves and states from ROMM for given games.
+        """Fetch current saves and states from ROMM for given games. A failed game is tried again after each of FETCH_RETRY_DELAYS_SECONDS,
+        so a RomM or network blip doesn't leave it unsynced until its files next change.
 
         Returns:
-            The games whose fetch failed, with the error. Their RomM lists are stale, so they must not be pushed.
+            The games whose fetch still failed, with the error. Their RomM lists are stale, so they must not be pushed.
         """
-        fetch_failed = []
-        for game in games:
+        for _ in games:
             SYNC_PROGRESS.advance()
-            if game.is_matched:
-                logger.debug(f"Fetching ROMM data for {game.name}")
-                try:
-                    game.fetch_romm_saves()
-                    game.fetch_romm_states()
-                    if self.engine:
-                        self.engine.snapshots.use_as_romm_side(game)
-                except SnapshotBlocked:  # logged by the snapshot plan; the push skips the game
-                    pass
-                except Exception as e:
-                    logger.exception(f"Failed to fetch ROMM data for {game.name}: {e}")
-                    fetch_failed.append((game, e))
-        return fetch_failed
+        for delay in (*FETCH_RETRY_DELAYS_SECONDS, None):
+            fetch_failed = []
+            for game in games:
+                if game.is_matched:
+                    logger.debug(f"Fetching ROMM data for {game.name}")
+                    try:
+                        game.fetch_romm_saves()
+                        game.fetch_romm_states()
+                        if self.engine:
+                            self.engine.snapshots.use_as_romm_side(game)
+                    except SnapshotBlocked:  # logged by the snapshot plan; the push skips the game
+                        pass
+                    except Exception as e:
+                        (logger.exception if delay is None else logger.error)(f"Failed to fetch ROMM data for {game.name}: {e}")
+                        fetch_failed.append((game, e))
+            if not fetch_failed or delay is None:
+                return fetch_failed
+            logger.warning(f"Could not fetch ROMM data for {len(fetch_failed)} game(s); trying again in {delay} s.")
+            time.sleep(delay)
+            games = [game for game, _ in fetch_failed]
 
     @staticmethod
     def _push_local_to_romm(games: List[Game], force: bool, engine: TwoWaySync | None = None,
@@ -205,11 +214,15 @@ class SyncOrchestrator:
             return SyncResult(error_message=reason)
         return None
 
-    def _record_run(self, games: List[Game], failed: list, partial: bool, unmatched: List[Game] = ()) -> None:
+    def _record_run(self, games: List[Game], failed: list, partial: bool, unmatched: List[Game] = (), fetch_failed: List[tuple[Game, Exception]] = ()) -> None:
         """Snapshot the library into the DB after a sync pass. Games pushed or pulled are re-fetched so the snapshot shows RomM's new state.
-        Unmatched games add no rows; they're passed so the UI can list them and the games held for matching several RomM games."""
-        self._fetch_romm_data([game for game in games if game.romm_id in self.engine.touched_rom_ids])
-        self.engine.store.snapshot(self.engine, [*games, *unmatched], self.srv.library, partial)
+        Unmatched games add no rows; they're passed so the UI can list them and the games held for matching several RomM games.
+        A game whose RomM fetch failed keeps its earlier rows: with its RomM side unread it would show as missing there, and a game held
+        only by a snapshot is not re-recorded until its files change."""
+        refetch_failed = self._fetch_romm_data([game for game in games if game.romm_id in self.engine.touched_rom_ids])
+        unread = {id(game) for game, _ in [*fetch_failed, *refetch_failed]}
+        read_games = [game for game in games if id(game) not in unread]
+        self.engine.store.snapshot(self.engine, [*read_games, *unmatched], self.srv.library, partial or len(read_games) < len(games))
         self.engine.finish_run(checked=len(games), errors=len(failed))
 
     @staticmethod
@@ -262,7 +275,7 @@ class SyncOrchestrator:
                       if g['platform_slug'] in managed and stems[(g['platform_slug'], Path(g['fs_name']).stem)] == 1}
         local_games = {g.romm_id: g for g in self.lcl.games.values() if g.is_matched}
         games, failed = [], []
-        for rom_id in (saves_by_rom.keys() | states_by_rom.keys()) & romm_games.keys():
+        for rom_id in (saves_by_rom.keys() | states_by_rom.keys() | self.settled_rom_ids) & romm_games.keys():
             game = local_games.get(rom_id) or self._new_local_game(romm_games[rom_id], managed[romm_games[rom_id]['platform_slug']])
             game.set_romm_saves(saves_by_rom[rom_id])
             game.set_romm_states(states_by_rom[rom_id])
@@ -297,6 +310,7 @@ class SyncOrchestrator:
         logger.info("---------- Starting pull from ROMM ----------")
         result = SyncResult()
         try:
+            self.settled_rom_ids = ConflictResolution(self.engine).settle_moved_channels()  # before the scan, which must see what it writes
             self.srv, self.lcl = self.build_libraries(self.app_cfg, SYNC_PROGRESS)
             self.engine.begin_run("onboarding_fill" if layout else "scheduled_pull")
             games, failed = self._pull_pass(SYNC_PROGRESS, layout)
@@ -323,6 +337,8 @@ class SyncOrchestrator:
         logger.info("---------- Starting full sync ----------")
         result = SyncResult()
 
+        if self.engine:
+            ConflictResolution(self.engine).settle_moved_channels()  # before the scan, which must see what it writes
         # Initialize a fresh state for the romm library and local library
         self.srv, self.lcl = self.build_libraries(self.app_cfg, SYNC_PROGRESS, unmatched_level="WARNING")
         if self.engine:
@@ -355,7 +371,7 @@ class SyncOrchestrator:
             successful, failed = self._push_local_to_romm(matched_games, force=force_sync, engine=self.engine, fetch_failed=fetch_failed)
             failed = pull_failed + failed
             if self.engine:
-                self._record_run(matched_games, failed, partial=False, unmatched=unmatched_games)
+                self._record_run(matched_games, failed, partial=False, unmatched=unmatched_games, fetch_failed=fetch_failed)
 
             result.games_synced = successful
             result.games_failed = failed
@@ -440,7 +456,7 @@ class SyncOrchestrator:
             # Step 3: Push local to ROMM
             successful, failed = self._push_local_to_romm(games_to_sync, force=self.app_cfg.FORCE_PUSH_SYNC, engine=self.engine, fetch_failed=fetch_failed)
             if self.engine:
-                self._record_run(games_to_sync, failed, partial=True)
+                self._record_run(games_to_sync, failed, partial=True, fetch_failed=fetch_failed)
 
             result.games_synced = successful
             result.games_failed = failed
@@ -604,13 +620,18 @@ class PullManager:
             current = None
         safety_net_due = self.full_pull_seconds > 0 and time.monotonic() - self.last_pull >= self.full_pull_seconds
         changed = set() if current is None or self.baseline is None else user.fingerprint_changes(self.baseline, current)
-        if current is not None and self.baseline is not None and not changed and not safety_net_due:
+        try:  # snapshot channels are left out of the fingerprint, so ask about them directly
+            moved = self.orchestrator.engine.snapshots.moved_channels()
+        except Exception as e:
+            logger.warning(f"[PULL] Could not check RomM for moved snapshot channels ({e}).")
+            moved = {}
+        if current is not None and self.baseline is not None and not changed and not moved and not safety_net_due:
             logger.debug("[PULL] RomM unchanged since the last check; skipping.")
             self.baseline = current
             return False
 
-        if changed:
-            logger.info(f"[PULL] {len(changed)} save/state change(s) in RomM.")
+        if changed or moved:
+            logger.info(f"[PULL] {len(changed)} save/state change(s) and {len(moved)} moved snapshot channel(s) in RomM.")
         result = self.orchestrator.pull_from_romm()
         self.last_pull = time.monotonic()
         # The fingerprint predates the pull, so anything that changed meanwhile shows up on the next tick. A failed pull leaves

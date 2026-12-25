@@ -179,7 +179,7 @@ Use the incremental sync (`watch`). The periodic mode is no longer tested and wi
     - Recommended `true`. Push each game's save and core-folder states to RomM as versioned snapshots; older RomM (before 5.5) quietly syncs file by file instead. Unset means off, except for an install whose games already have snapshot channels, which stays on. See [Snapshots](docs/SYNC_STRATEGY.md#8-snapshots). Needs the `assets.write` and `devices.write` scopes.
     - One-way. The first sync with it on moves every eligible game to snapshots; after that `false` stops the app at startup, since per-file sync would pull the out-of-date copies still in RomM over your files. See [Snapshots](docs/SYNC_STRATEGY.md#8-snapshots).
 - `ROMM_SYNC_CHANNEL_NAME`
-    - Default `RomM-Syncthing-Sync`. Name of the snapshot channels in RomM. Changing it renames the existing ones on the next sync.
+    - Default `RomM-Syncthing-Sync`. Label of the RomM channel snapshots go to: a channel of yours on the game with this label is used (newest current snapshot if several), otherwise one is created. Existing channels are never renamed.
 - `SYNCTHING_URL`, `SYNCTHING_API_KEY`
     - Optional. Show which device last changed a file in the Web UI (see [Web UI](#web-ui)), and credit uploads to that device in RomM (see [Devices in RomM](docs/SYNC_STRATEGY.md#devices-in-romm)).
 - `SYNCTHING_SYNC_FOLDER_GROUP`

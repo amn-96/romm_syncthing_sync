@@ -86,6 +86,8 @@ class ConflictResolution:
         RomM's snapshot into the sync folder. Files it replaces, and with `delete_extra` the saves and states RomM's snapshot lacks,
         go to the backup folder first."""
         snapshots = self.sync.snapshots
+        if keep == "romm" and rom_id in snapshots.external_rom_ids():
+            raise RuntimeError("This game's saves come from a standalone emulator and only push to RomM, so RomM's snapshot can't be written back. Keep the sync folder's.")
         game, conflict_id = snapshots.conflicts()[rom_id]
         game.romm_files = self.sync.user.get_rom(rom_id)["files"]
         snapshots.begin_run()
@@ -96,6 +98,30 @@ class ConflictResolution:
         else:
             self._write_snapshot(game, plan, self.sync.user.get_snapshot(conflict_id), delete_extra)
         logger.info(f"Resolved the snapshot conflict of {game.name}: kept the {'sync folder' if keep == 'local' else 'RomM'} copy")
+
+    def settle_moved_channels(self) -> set[int]:
+        """Find the channels something else wrote to in RomM. A game whose sync folder is unchanged since our last snapshot takes RomM's
+        (what per-file sync does with a RomM-only change); one that changed on both sides is left as a snapshot conflict for the user.
+        A standalone emulator's game is only ever flagged: its staged save is push-only. Returns the games whose sync folder was written."""
+        snapshots, store, settled = self.sync.snapshots, self.sync.store, set()
+        try:
+            moved = snapshots.moved_channels()
+        except requests.RequestException as error:
+            logger.warning(f"Could not check RomM for moved snapshot channels: {error}")
+            return settled
+        for rom_id, current_id in moved.items():
+            stored = store.channel(rom_id)
+            store.save_channel(**stored | {"conflict_id": current_id})
+            logger.warning(f"The snapshot channel of ROM {rom_id} moved in RomM (snapshot {current_id}) without a push from this app.")
+            try:
+                snapshots.begin_run()
+                game, _ = snapshots.conflicts()[rom_id]
+                if rom_id not in snapshots.external_rom_ids() and self.sync.writable and (plan := snapshots.plan(game)) and plan.digest == stored["digest"]:
+                    self.resolve_snapshot_conflict(rom_id, "romm", delete_extra=False)
+                    settled.add(rom_id)
+            except Exception as error:  # left as a conflict: the web UI offers both sides
+                logger.warning(f"Not taking RomM's snapshot for ROM {rom_id} on its own: {error}")
+        return settled
 
     def _write_snapshot(self, game: Game, plan: Plan, snapshot: dict, delete_extra: bool) -> None:
         """Write the snapshot's save and states over the game's files, then record the channel as at RomM's snapshot."""
@@ -127,6 +153,10 @@ class ConflictResolution:
         self.sync.store.save_channel(**stored | {"snapshot_id": snapshot["id"], "digest": plan.digest, "cores": sorted(snapshot["states"]),
                                                  "conflict_id": None, "save_name": plan.save and plan.save.name})
         self.sync.record_snapshot(game, plan, snapshot, "pull")
+        try:  # only tells RomM which snapshot this device holds, for its "held by" display
+            user.hold_snapshot(snapshot["id"], user.device_id(None))
+        except requests.RequestException as error:
+            logger.debug(f"Could not tell RomM this device holds snapshot {snapshot['id']}: {error}")
 
     def save_choices(self) -> list[dict]:
         """Games syncing as snapshots that have more than one save file in the sync folder, minus those kept as they are.
