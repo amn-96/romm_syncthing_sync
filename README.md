@@ -196,7 +196,7 @@ See [Known issues](CONFIGURATION_GUIDE.md#known-issues).
 - Multiple user support: I've been toying with this and have a way using YAML files and nested folder structures. I'm going to explore whether it makes sense to pursue a unified UI approach, i.e. user logins maintained by this app that then link to RomM.
 
 ### Standalone Emulators and Platform Support
-### Solved, not released
+#### Solved, not released
 - **Asterwake/Banana Native Switch 2** Similar to Peanuts Native. I tested this with DK Bananza and OoT, syncing Asterwake (Android) with DKB Recomp and Longshot (Windows) and RomM. Takes some careful file export settings in Asterwake to make it work with Windows recomps too, but it's very doable and already works with RomM, the same as Peanuts Native.
 - **ARMSX2** A working method to extract game saves out of memory cards and upload them to RomM. Not tested yet (hence not released). Bringing those back into ARMSX2 is still needed for recovery.
 
