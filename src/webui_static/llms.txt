@@ -4,9 +4,9 @@
 
 Games are identified by `rom_id`, RomM's ID for the ROM. A game can have several tracked files (saves and states).
 
-## Two kinds of problem
+## Kinds of problem
 
-They are counted separately; a game can be `synced` and still have Syncthing conflicts.
+File status and Syncthing conflict copies are counted separately; a game can be `synced` and still have Syncthing conflicts. Snapshot conflicts, duplicates and multi-save choices (below) are not counted in /api/status or /api/games: read them from GET /api/state.
 
 1. **File status** (per tracked file, worst first):
    - `conflict`: changed in the sync folder and in RomM since the last sync.
@@ -30,6 +30,7 @@ Every action backs up whatever it replaces or removes. All of them are POST with
 - `conflict` or `differs`: POST /api/conflicts/resolve with `keep` set to `local` (sync-folder copy) or `romm`. Compare `modified_at`, `device` and `size_bytes` of the two copies first. The newer time is only a hint, because device clocks drift.
 - `blocked`: POST /api/blocked/add-local to place it, or POST /api/blocked/delete-romm when the sync-folder copy has moved past it.
 - Syncthing conflict copy: POST /api/syncthing-conflicts/resolve with its `path` and `keep` set to `original` or `conflict`.
+- Snapshot conflict (`snapshot_conflicts` in /api/state, one entry per game: `rom_id`, what the sync folder holds, what RomM's current snapshot holds, and `extra` sync-folder files RomM's snapshot lacks): the game's RomM snapshot channel was written to by something other than romm_sync. POST /api/snapshot-conflicts/resolve with `rom_id` and `keep` set to `local` (push the sync folder's snapshot on top) or `romm` (write RomM's into the sync folder; `delete_extra: true` also backs up and removes the `extra` files). Games from a standalone emulator (Peanuts Native) only accept `local`.
 - Same file in a platform folder and a core folder (`duplicates` in /api/state): POST /api/library-duplicates/resolve with `keep` set to the path to keep; the other copies are backed up and removed.
 - Library structure fix: POST /api/library-structure/preview lists the files; /fix moves them; /delete with one `source` from the preview backs that file up and removes it, in the sync folder and in RomM.
 - A snapshot game with several save files (`save_choices` in /api/state): POST /api/save-choices/resolve with `keep` set to the path of the save to keep (the others are backed up and removed, in the sync folder and in RomM), or `null` to keep them all syncing as they do. `null` needs a known `snapshot_save`; without one the game is not syncing until a save is kept.

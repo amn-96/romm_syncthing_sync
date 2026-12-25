@@ -199,6 +199,9 @@ class Store:
     def set_channel_save(self, rom_id: int, save_name: str | None) -> None:
         self._write("UPDATE channels SET save_name=? WHERE rom_id=?", (save_name, rom_id))
 
+    def channel_rows(self) -> list[dict]:
+        return self._query("SELECT rom_id, channel_id, snapshot_id, conflict_id, save_name FROM channels")
+
     def snapshot_conflicts(self) -> dict[int, int]:
         """rom_id -> id of the RomM snapshot that conflicts, for every game whose channel moved."""
         return {row["rom_id"]: row["conflict_id"] for row in self._query("SELECT rom_id, conflict_id FROM channels WHERE conflict_id IS NOT NULL")}

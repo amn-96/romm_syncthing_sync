@@ -172,25 +172,11 @@ class SnapshotSync:
         """Decide, once per run, whether snapshots are on: wanted, and supported by this RomM."""
         self.enabled = self.cfg.ROMM_SNAPSHOTS and self.user.supports_snapshots()
         if self.enabled:
-            self.apply_channel_name()
-        elif self.cfg.ROMM_SNAPSHOTS and (channels := self.store.channel_ids()):
+            return
+        if self.cfg.ROMM_SNAPSHOTS and (channels := self.store.channel_ids()):
             logger.warning(f"This RomM has no snapshot support, but {len(channels)} games sync as RomM snapshots. Not syncing those games until it does.")
         elif self.cfg.ROMM_SNAPSHOTS:
             logger.debug("This RomM has no snapshot support (it is older than 5.5). Syncing saves and states one by one.")
-
-    def apply_channel_name(self) -> None:
-        """Rename our channels in RomM after ROMM_SYNC_CHANNEL_NAME changed. A channel deleted in RomM is skipped (the next push recreates it
-        under the new name); any other failure leaves the old name recorded, so the next run tries again."""
-        name = self.cfg.ROMM_SYNC_CHANNEL_NAME
-        if self.store.kv_get("channel_name") == name:
-            return
-        failed = [channel_id for channel_id in self.store.channel_ids()
-                  if (status := self.user.rename_channel(channel_id, name).status_code) >= 400 and status != 404]
-        if failed:
-            logger.warning(f"Could not rename {len(failed)} RomM snapshot channel(s) to {name!r}; trying again next sync.")
-            return
-        self.store.kv_set("channel_name", name)
-        logger.info(f"RomM snapshot channels are named {name!r}.")
 
     def current(self, rom_id: int) -> dict | None:
         """The latest snapshot this app stored for the game, or None before its first push."""
@@ -238,6 +224,17 @@ class SnapshotSync:
             return {"rom_id": game.romm_id}, str(uuid.uuid5(CHANNEL_NAMESPACE, f"{self.user_id}:rom:{game.romm_id}"))
         return {"rom_file_id": rom_file["id"]}, str(uuid.uuid5(CHANNEL_NAMESPACE, f"{self.user_id}:{rom_file['id']}:{rom_file['sha1_hash']}"))
 
+    def find_channel(self, key: dict, stored: dict | None) -> str | None:
+        """The channel to push to when the one derived for the game is not already ours: the stored one if RomM still lists it, else the
+        user's own channel labelled ROMM_SYNC_CHANNEL_NAME (any case) with the newest current snapshot, which is how Argosy picks among
+        channels sharing a label. So a name Argosy or another client already uses on the game is shared, not duplicated."""
+        own = [channel for channel in self.user.list_channels(key) if channel["is_own"]]
+        if stored and any(channel["id"] == stored["channel_id"] for channel in own):
+            return stored["channel_id"]
+        named = [channel for channel in own if channel["label"].lower() == self.cfg.ROMM_SYNC_CHANNEL_NAME.lower()]
+        newest = max(named, key=lambda channel: (channel["current"] or {}).get("created_at", ""), default=None)
+        return newest and newest["id"]
+
     def send(self, manifest: dict, plan: Plan) -> requests.Response:
         """Push without any file first; RomM lists the hashes it lacks, and only those travel."""
         # RomM takes one device per snapshot: credit whoever changed the newest file
@@ -251,6 +248,8 @@ class SnapshotSync:
         """Push the snapshot if the game changed since the last one. True if RomM stored a new snapshot."""
         stored = self.store.channel(game.romm_id)
         key, channel_id = self.channel_key(game)
+        if not (stored and stored["channel_id"] == channel_id):
+            channel_id = self.find_channel(key, stored) or channel_id
         if stored and stored["channel_id"] != channel_id:
             self.start_over(game, stored)
             stored = None
@@ -260,6 +259,10 @@ class SnapshotSync:
         if plan.digest == (stored["digest"] if stored else EMPTY_DIGEST):
             return False
 
+        # a push built on an out-of-date current makes RomM keep it as a branch in the channel, which nothing cleans up for 30 days, so look first
+        if (current := self.moved_current(channel_id, stored)) and current["digest"] != plan.digest:
+            self.flag_conflict(game, stored, key, channel_id, plan, current)
+            return False
         self.user.own_channels.add(channel_id)
         dropped_cores = stored["cores"] if stored else []
         manifest = {"label": self.cfg.ROMM_SYNC_CHANNEL_NAME, "channel_id": channel_id, **key, "save": plan.save_entry,
@@ -275,11 +278,7 @@ class SnapshotSync:
             return False
         current = response.json().get("current") if response.status_code == 409 else None
         if current and current["digest"] != plan.digest:
-            row = stored or {"snapshot_id": None, "digest": None, "cores": []}
-            self.store.save_channel(game.romm_id, key.get("rom_file_id"), channel_id, row["snapshot_id"], row["digest"], row["cores"],
-                                    conflict_id=current["id"], save_name=plan.save and plan.save.name)
-            logger.warning(f"{game.name}: its snapshot channel in RomM moved (snapshot {current['id']}) and no longer matches this sync folder. "
-                           "No more snapshots until this is settled.")
+            self.flag_conflict(game, stored, key, channel_id, plan, current)
             return False
         if current:  # RomM already holds exactly what we would push
             snapshot, created = current, False
@@ -295,10 +294,28 @@ class SnapshotSync:
             logger.debug(f"Pushed snapshot {snapshot['id']} of {game.name}: {'a save, ' if plan.save else ''}{sum(map(len, plan.states.values()))} state(s)")
         return created
 
+    def moved_current(self, channel_id: str, stored: dict | None) -> dict | None:
+        """RomM's current snapshot of the channel when it is not the one we last pushed or took (or we have none and it holds one)."""
+        channels = self.user.get_channels([channel_id])
+        current = channels[0]["current"] if channels else None
+        return current if current and current["id"] != (stored and stored["snapshot_id"]) else None
+
+    def flag_conflict(self, game: Game, stored: dict | None, key: dict, channel_id: str, plan: Plan, current: dict) -> None:
+        row = stored or {"snapshot_id": None, "digest": None, "cores": []}
+        self.store.save_channel(game.romm_id, key.get("rom_file_id"), channel_id, row["snapshot_id"], row["digest"], row["cores"],
+                                conflict_id=current["id"], save_name=plan.save and plan.save.name)
+        logger.warning(f"{game.name}: its snapshot channel in RomM moved (snapshot {current['id']}) and no longer matches this sync folder. "
+                       "No more snapshots until this is settled.")
+
     def conflicts(self) -> dict[int, tuple[Game, int]]:
         """Games whose channel moved in RomM, by RomM id, with the id of RomM's current snapshot. Without a file of its own in the library
         a game has no name to read its folders by, so it is not listed."""
-        local_paths = {row["rom_id"]: row for row in self.store.library() if row["local_path"]}
+        save_names = {row["rom_id"]: row["save_name"] for row in self.store.channel_rows()}
+        # the row of the save the channel holds names the game; any other row of the ROM may be a stray file with a name of its own
+        local_paths = {}
+        for row in filter(lambda row: row["local_path"], self.store.library()):
+            if row["file_name"] == save_names.get(row["rom_id"]) or row["rom_id"] not in local_paths:
+                local_paths[row["rom_id"]] = row
         games = {}
         for rom_id, conflict_id in self.store.snapshot_conflicts().items():
             if row := local_paths.get(rom_id):
@@ -306,6 +323,22 @@ class SnapshotSync:
                 games[rom_id] = (Game(name=LibraryScanner._parse_game_file(path)[0], path=path.parent, platform=row["local_platform"],
                                       romm_id=rom_id, romm_platform_id=row["platform_id"]), conflict_id)
         return games
+
+    def external_rom_ids(self) -> set[int]:
+        """Games whose saves are staged from a standalone emulator's own folder (Peanuts Native). They only push: nothing can be written back."""
+        staging = self.cfg.external_staging_dir
+        return {row["rom_id"] for row in self.store.library() if staging and row["local_path"] and Path(row["local_path"]).is_relative_to(staging)}
+
+    def moved_channels(self) -> dict[int, int]:
+        """rom_id -> id of RomM's current snapshot, for each channel of ours that something else wrote to since our last push, found without
+        pushing. Channels already in conflict are left out."""
+        if self.enabled is None:
+            self.enable()
+        if not self.enabled:
+            return {}
+        ours = {row["channel_id"]: row for row in self.store.channel_rows() if not row["conflict_id"]}
+        return {ours[channel["id"]]["rom_id"]: channel["current_snapshot_id"] for channel in self.user.get_channels(list(ours))
+                if channel["current_snapshot_id"] not in (None, ours[channel["id"]]["snapshot_id"])}
 
     def keep_sync_folder(self, game: Game, plan: Plan) -> None:
         """Push the sync folder's snapshot on top of RomM's current one."""

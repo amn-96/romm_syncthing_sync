@@ -11,6 +11,7 @@ from loguru import logger
 
 API_TIMEOUT = (10, 30)  # connect, read
 TRANSFER_TIMEOUT = (10, 120)  # connect, read: uploads and downloads of save files
+CHANNELS_PER_REQUEST = 40  # a channel ID is 36 characters, and URLs past ~8 KB are refused
 
 if TYPE_CHECKING:
     from src.games_class import SaveFile, SaveState
@@ -300,6 +301,40 @@ class RommUser:
         response.raise_for_status()
         return response.json()
 
+    def list_channels(self, key: dict) -> list[dict]:
+        """The user's channels on one ROM file (`{"rom_file_id": id}`) or physical game (`{"rom_id": id}`), each with its current snapshot."""
+        response = requests.get(f"{self.url}/api/channels", params=key, timeout=30, **self._auth_kwargs())
+        logger.debug(f"GET {response.url} - {response.status_code}")
+        response.raise_for_status()
+        return response.json()
+
+    def get_channels(self, channel_ids: list[str]) -> list[dict]:
+        """RomM's copy of each of these channels that still exists, with its current snapshot. Asked for in pages to keep the URL short.
+        RomM answers 404 for the whole request when any one ID is unknown, so such a page is asked for again one ID at a time."""
+        def ask(ids: list[str]) -> list[dict] | None:
+            response = requests.get(f"{self.url}/api/channels", params={"channel_id": ids}, timeout=30, **self._auth_kwargs())
+            logger.debug(f"GET {response.url[:120]} - {response.status_code}")
+            if response.status_code == 404:
+                return None
+            response.raise_for_status()
+            return response.json()
+
+        channels = []
+        for start in range(0, len(channel_ids), CHANNELS_PER_REQUEST):
+            page = channel_ids[start:start + CHANNELS_PER_REQUEST]
+            found = ask(page)
+            channels += found if found is not None else [channel for channel_id in page if len(page) > 1 for channel in ask([channel_id]) or []]
+        return channels
+
+    def hold_snapshot(self, snapshot_id: int, device_id: str | None) -> None:
+        """Record the snapshot as the one the device holds, as a download it applied. RomM shows it as "held by", and a push that leaves out
+        expected_current_id is built on it; ours always names it, so this is only what RomM displays."""
+        if device_id is None:
+            return
+        response = requests.get(f"{self.url}/api/snapshots/{snapshot_id}", params={"hold": "true", "device_id": device_id}, timeout=30, **self._auth_kwargs())
+        logger.debug(f"GET {response.url} - {response.status_code}")
+        response.raise_for_status()
+
     def get_version(self) -> str:
         response = requests.get(f"{self.url}/api/heartbeat", timeout=10, **self._auth_kwargs())
         response.raise_for_status()
@@ -340,12 +375,6 @@ class RommUser:
         response = requests.get(f"{self.url}/api/heartbeat", timeout=10, **self._auth_kwargs())
         response.raise_for_status()
         return "SAVE_SYNC" in response.json()
-
-    def rename_channel(self, channel_id: str, label: str) -> requests.Response:
-        """PATCH a channel's label. RomM only reads a push's label when the push creates the channel. The caller reads the status."""
-        response = requests.patch(f"{self.url}/api/channels/{channel_id}", json={"label": label}, timeout=30, **self._auth_kwargs())
-        logger.debug(f"PATCH {response.url} - {response.status_code}")
-        return response
 
     def push_snapshot(self, manifest: dict, parts: dict[str, tuple[str, bytes]], device_id: str | None) -> requests.Response:
         """POST a snapshot manifest with the content `parts` ({part key: (file name, bytes)}) RomM lacks. The caller reads the status."""

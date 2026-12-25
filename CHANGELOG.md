@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.1.1] - 2026-12-24
+RomM 5.5+ snapshot channels now cope with other devices writing to them, and the sync overview fits a phone screen. No migration needed.
+
+### Fixed
+- **Changes from other clients are picked up, and no branches are left in RomM.** Every scheduled pull and full sync checks for them, and so does every push: an unchanged sync folder takes RomM's snapshot (backing up what it replaces), otherwise the game goes to Needs You. Peanuts Native games are only flagged, since their saves are push-only.
+- **The right channel is used and never renamed.** romm_sync keeps its stored channel, else takes yours labelled `ROMM_SYNC_CHANNEL_NAME` (newest snapshot wins), else creates one; a channel deleted in RomM or a stray file on the ROM no longer derails this.
+- **Games held only by a snapshot no longer show `0/1` in the RomM column** after a failed fetch. Fetches are retried, and games still unread keep their earlier rows.
+- **The sync overview fits a phone screen.** Each game's counts sit under its name, labelled once the game is open.
+
+### Docs
+- [SYNC_STRATEGY.md](docs/SYNC_STRATEGY.md) has a sync support table and no longer says a channel has one writer. `/llms.txt` covers snapshot conflicts.
+
 ## [3.1.0] - 2026-12-19
 No migration needed. Off unless `STANDALONE_EMU_SYNC_FOLDER` is set.
 
