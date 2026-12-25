@@ -325,7 +325,7 @@ details.tree:not([open]) > .tree-body { display: none; }
 details.tree > summary:hover { background: var(--chip-bg); }
 details.tree > summary .chev { color: var(--text-faint); transition: transform 0.2s ease; font-size: 12px; }
 details.tree[open] > summary .chev { transform: rotate(90deg); }
-details.tree > summary .n { color: var(--text-dim); font-weight: 500; font-size: 13px; }
+details.tree > summary .n { color: var(--text-dim); font-weight: 500; font-size: 13px; white-space: nowrap; }
 .has-conflict > summary { color: var(--crit-deep); }
 .has-conflict > summary .n::after { content: " · conflict"; color: var(--crit); font-weight: 600; }
 .tree.by-status > summary .n::after { content: none; }  /* the group is already named for its status */
@@ -425,8 +425,10 @@ details.tree > summary .n { color: var(--text-dim); font-weight: 500; font-size:
 .ov-head, #ov-list details.sub > summary { display: grid; grid-template-columns: 34px minmax(0, 1fr) 104px 104px 80px 128px; gap: 12px; align-items: center; }
 .ov-head { margin-bottom: 4px; padding: 8px 10px; border-radius: 10px; background: var(--chip-bg); font-size: 12px; font-weight: 650; color: var(--text-faint); letter-spacing: 0.02em; }
 /* a hairline before each data column, carried down every game row, so the columns read as columns */
-.ov-head > span + span, #ov-list details.sub > summary > .ov-side, #ov-list details.sub > summary > .ov-when, #ov-list details.sub > summary > .ov-cell {
-  align-self: stretch; display: flex; align-items: center; padding-left: 12px; border-left: 1px solid var(--hairline);
+@media (min-width: 641px) {
+  .ov-head > span + span, #ov-list details.sub > summary > .ov-side, #ov-list details.sub > summary > .ov-when, #ov-list details.sub > summary > .ov-cell {
+    align-self: stretch; display: flex; align-items: center; padding-left: 12px; border-left: 1px solid var(--hairline);
+  }
 }
 .ov-head > span { display: flex; align-items: center; gap: 7px; }
 .ov-head .ov-game-col { grid-column: span 2; gap: 12px; }
@@ -784,10 +786,19 @@ body:has(#modal-root > *) { overflow: hidden; }
   .ov-seg button { flex: 1; justify-content: center; }
   .ov-search kbd { display: none; }
   .ov-panel { padding: 4px 4px 8px; }
-  /* a phone keeps the game and its status; both sides show once the game is open */
-  .ov-head, #ov-list details.sub > summary { grid-template-columns: 30px minmax(0, 1fr) auto; gap: 8px; }
-  .ov-head > span:not(.ov-game-col), #ov-list .ov-side, #ov-list .ov-when { display: none; }
-  #ov-list details.sub > summary > .ov-cell { padding-left: 0; border-left: 0; }
+  /* a phone has no room for columns: each side's count and the last sync go on a second line under the name, labelled once the game is open */
+  .ov-head { grid-template-columns: 30px minmax(0, 1fr); }
+  .ov-head > span:not(.ov-game-col) { display: none; }
+  #ov-list details.sub > summary { grid-template-columns: 30px auto auto minmax(0, 1fr) auto; gap: 2px 8px; }
+  #ov-list details.sub > summary > .chev { grid-area: 1 / 1 / span 2; }
+  #ov-list .game-line { grid-area: 1 / 2 / auto / 5; }
+  #ov-list .ov-side, #ov-list .ov-when { grid-row: 2; gap: 5px; font-size: 12px; white-space: nowrap; }
+  #ov-list details.sub[open] .ov-side::before { content: "Syncthing"; color: var(--text-faint); }
+  #ov-list details.sub[open] .ov-side + .ov-side::before { content: "RomM"; }
+  #ov-list .game-line + .ov-side { grid-column: 2; padding-left: 38px; }  /* starts under the name, past the cover */
+  #ov-list .ov-side + .ov-side { grid-column: 3; }
+  #ov-list .ov-when { grid-column: 4 / -1; }
+  #ov-list .ov-cell { grid-area: 1 / 5; }  /* beside the name only, so the counts can run under it */
   .ov-head .fold, #ov-list details.tree > summary .chev { width: 30px; }
   #ov-list details.tree > summary { padding: 8px 6px; gap: 8px; }
   #ov-list details.sub .tree-body { padding: 0 6px 8px; }

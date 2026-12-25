@@ -10,6 +10,15 @@ Terms:
 - **Two-way**: the default mode. Files are pushed to RomM and pulled back.
 - **Push-only**: `PUSH_ONLY=true`, or any sync folder is not writable (for example mounted `:ro`). Files are only pushed. See [Push-only and force push](#push-only-and-force-push).
 
+## Sync support
+
+| Source | Layout in the sync folder | Pushes to RomM | Pulls from RomM | Snapshots |
+|---|---|---|---|---|
+| RetroArch and other frontends that follow the [recommended layout](../CONFIGURATION_GUIDE.md#sorting-by-core-and-content-directory) | saves flat per platform, states in per-core folders | yes | yes | yes |
+| Peanuts Native (Switch), via `STANDALONE_EMU_SYNC_FOLDER` | a save folder per title ID, zipped by romm_sync into a staging folder | yes | **no** | yes |
+
+Peanuts Native is push-only for now: RomM has no official save support or in-browser play for it, so nothing in RomM changes those saves, and romm_sync never writes to the emulator's folder. If something uploads to its snapshot channel in RomM, the game is flagged in Needs you like any other moved channel, but RomM's side is never taken; keep the sync folder's. See [standalone emulators](STANDALONE_EMULATOR_SUPPORT.md).
+
 ## 1. Baseline
 
 The baseline is the last content of a file that both sides were known to agree on. It is set when:
@@ -187,7 +196,7 @@ A full sync pulls first so RomM-only files join the library before the push pass
 
 ## 8. Snapshots
 
-With `ROMM_SNAPSHOTS=true` and RomM 5.5 or later, romm_sync pushes each game's save and every core's state slots to RomM together, as one snapshot. Snapshots go to a RomM channel of their own, named by `ROMM_SYNC_CHANNEL_NAME` ("RomM-Syncthing-Sync" by default), that only romm_sync writes to, so Grout's and the web player's saves never mix in.
+With `ROMM_SNAPSHOTS=true` and RomM 5.5 or later, romm_sync pushes each game's save and every core's state slots to RomM together, as one snapshot. Snapshots go to a RomM channel of their own, named by `ROMM_SYNC_CHANNEL_NAME` ("RomM-Syncthing-Sync" by default), that romm_sync alone writes to by design, so Grout's and the web player's saves don't mix in. RomM doesn't enforce that: any client of the same user can push to a channel if it names it, so romm_sync checks (see **Conflicts**).
 
 Left unset, `ROMM_SNAPSHOTS` is off for a new install. An install whose games already have snapshot channels (builds of main turned snapshots on by default before any release did) keeps them on and says so in the log.
 
@@ -197,10 +206,10 @@ Left unset, `ROMM_SNAPSHOTS` is off for a new install. An install whose games al
 - **RomM's side.** Once a game has a snapshot, its latest snapshot is RomM's copy of every file it covers: the web UI shows the snapshot's time and hash, the history logs each file a snapshot push changed as a `push`, and that sets its baseline. The per-file RomM rows the snapshot replaced are hidden and never pulled, since they stopped changing at the last file-by-file push.
 - **Layout.** Snapshots cover the whole game only with the [recommended layout](CONFIGURATION_GUIDE.md#sorting-by-core-and-content-directory): saves flat per platform, states in per-core folders. States kept directly in a platform folder, copies a RomM client saved under a timestamped name (`Game [2025-08-08 00-06-20-864].state`), and every file of a game with more than one save file still sync file by file.
 - **A second save file.** A game already on snapshots that gains another save file (often a second emulator saving `.sav` beside `.srm`) never goes back to file-by-file sync, which would pull the stale per-file copies. The snapshot keeps the save it held, the new one syncs file by file, and the game shows up in Needs you to keep one or both. If romm_sync has no record of which save the snapshot holds, the game doesn't sync until you keep one. If RomM stops reporting snapshot support (a downgrade below 5.5), games already on snapshots stop syncing, with a warning, for the same reason.
-- **Conflicts.** If something else changes the channel in RomM, snapshots for that game stop and the game shows up in Needs you. Choose "Keep sync folder" to push the sync folder's files on top of RomM's, or "Keep RomM's" to write RomM's snapshot into the sync folder (the files it replaces are backed up; you can also delete local files RomM's snapshot doesn't have, which go to the backup folder too).
-- **Renaming.** Change `ROMM_SYNC_CHANNEL_NAME` and restart: the next sync renames every existing channel in RomM. Their history stays. RomM only reads the name a push gives when the push creates the channel, so romm_sync renames the existing ones itself, once per name change. Two things it does not do:
-  - It never reads channel names back from RomM. A channel you rename in RomM keeps that name until `ROMM_SYNC_CHANNEL_NAME` changes again.
-  - If renaming a channel fails, the next sync renames all of them again, including the ones that already worked, until every rename succeeds.
+- **Conflicts.** romm_sync looks for channels something else wrote to on every scheduled pull and full sync, with one request for all of them, not only when it has a push to make. A game whose sync folder hasn't changed since its last snapshot takes RomM's (the files it replaces are backed up), the same as a RomM-only change in per-file sync. If the sync folder changed too, or in push-only mode, snapshots for that game stop and the game shows up in Needs you. Choose "Keep sync folder" to push the sync folder's files on top of RomM's, or "Keep RomM's" to write RomM's snapshot into the sync folder (the files it replaces are backed up; you can also delete local files RomM's snapshot doesn't have, which go to the backup folder too).
+- **Finding the channel.** romm_sync pushes to the channel you already have for the game: the one it stored, else your own channel on that ROM file whose label is `ROMM_SYNC_CHANNEL_NAME` (any case). If several share the label, the one with the newest current snapshot wins, as in Argosy. Only when there is none does it create a channel, with an ID it derives from your user, the ROM file and its SHA-1. So giving the name of a channel Argosy or the web player already uses on a game shares that channel instead of making a second one. A found channel that already holds other content is a conflict (below), never overwritten. Grout syncs through RomM's older slot API, not channels, so it reaches a channel only through RomM's own slot mapping.
+- **The name only picks a channel.** romm_sync never renames a channel. `ROMM_SYNC_CHANNEL_NAME` is the label a new channel is created with and the label it looks for when a game has no channel of ours yet. A game that already has one keeps using it, whatever the name is now, and a channel you rename in RomM is still used.
+- **Before every push**, romm_sync reads the channel's current snapshot. If something else moved it, nothing is pushed and the game becomes a conflict (above). A push on top of an out-of-date current would make RomM keep it as a "branch" in the channel, which stays there until RomM's 30-day cleanup.
 - **Turning snapshots off again** is not supported: with games already on snapshots, `ROMM_SNAPSHOTS=false` stops romm_sync at startup. Per-file sync would compare against the old per-file saves and states still in RomM. They are older than the last sync, so a file you haven't changed since would count as changed in RomM and **its old content would be pulled over the sync folder copy**, without a prompt.
 
 ## Push-only and force push
