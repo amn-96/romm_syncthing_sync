@@ -11,9 +11,12 @@ import yaml
 
 # program imports
 from .games_class import Game
-from .cores import add_user_cores, normalize_core, warn_unknown_folder
+from .content_hash import file_md5
+from .cores import add_user_cores, core_of, normalize_core, warn_unknown_folder
 from .romm_api_func import RommUser
 from .config import IGNORED_EXTENSIONS, METADATA_FILE_FILTERS, get_config
+
+BUNDLED_PLATFORM_MAP = Path(__file__).parent.parent / "platform_mapping.yaml"
 
 
 class RetroGameServer:
@@ -21,65 +24,79 @@ class RetroGameServer:
         self.library: List[dict] = library
         self.PLATFORM_MAP: dict = platform_map
 
+    @classmethod
+    def _load_platform_mapping(cls) -> dict:
+        """The bundled mapping, with the user's file (if any) merged over it by folder name.
+
+        Both are `romm_platform_slug: [local_folder_name, ...]`. A user entry naming a folder after its own slug is
+        ignored: that always matches, and old copies of the bundled file must not undo later remappings."""
+        mapping = cls._read_platform_mapping(BUNDLED_PLATFORM_MAP)
+        user_path = get_config().PLATFORM_MAP_PATH
+        if user_path is None:
+            return mapping
+        additions = {slug: [name for name in names if name.lower() != slug.lower()]
+                     for slug, names in cls._read_platform_mapping(user_path).items()}
+        remapped = {name.lower() for names in additions.values() for name in names}
+        mapping = {slug: [name for name in names if name.lower() not in remapped] for slug, names in mapping.items()}
+        for slug, names in additions.items():
+            mapping[slug] = mapping.get(slug, []) + names
+        return mapping
+
+    @classmethod
+    def log_user_platform_mapping(cls) -> None:
+        """Logs each folder the user's mapping file assigns differently from the bundled one."""
+        def slug_by_folder(mapping: dict) -> dict:
+            return {name.lower(): slug for slug, names in mapping.items() for name in names}
+
+        bundled = slug_by_folder(cls._read_platform_mapping(BUNDLED_PLATFORM_MAP))
+        for folder, slug in slug_by_folder(cls._load_platform_mapping()).items():
+            if bundled.get(folder) != slug:
+                logger.debug(f"User platform mapping applied: '{folder}' -> {slug} (bundled: {bundled.get(folder, 'not listed')})")
+
     @staticmethod
-    def _load_platform_mapping() -> dict:
-        """Load platform mapping from YAML file.
-
-        Expected format:
-            romm_platform_slug:
-              - local_folder_name_1
-              - local_folder_name_2
-
-        Falls back to empty dictionary on errors, which means exact platform slug matching only.
-        """
-        platform_map_path = get_config().PLATFORM_MAP_PATH
-        if platform_map_path is None:
-            logger.debug("No platform mapping file configured; using exact platform slug matching.")
-            return {}
-
+    def _read_platform_mapping(path: Path) -> dict:
+        """One mapping file, or an empty dictionary if it can't be used."""
         try:
-            logger.debug(f"Attempting to load {str(platform_map_path)}")
-            with open(platform_map_path, 'r') as f:
-                data = yaml.safe_load(f)
+            logger.debug(f"Attempting to load {str(path)}")
+            with open(path, 'r') as f:
+                mapping = yaml.safe_load(f)
 
-            if data is None:
+            if mapping is None:
                 # safe fallback if the file is empty
                 raise ValueError("Platform mapping file is empty.")
 
-            if not isinstance(data, dict):
+            if not isinstance(mapping, dict):
                 # safe fallback if invalid yaml
-                raise ValueError(f"Platform mapping must be a dictionary, got {type(data).__name__}.")
+                raise ValueError(f"Platform mapping must be a dictionary, got {type(mapping).__name__}.")
 
-            user_cores = data.pop("cores", None) or {}
+            user_cores = mapping.pop("cores", None) or {}
             if isinstance(user_cores, dict) and all(isinstance(v, str) for v in [*user_cores, *user_cores.values()]):
                 add_user_cores(user_cores)
             else:
                 logger.error("'cores' must map core folder names to core IDs (\"Folder Name\": core_id); ignoring it.")
 
             # Validate structure: each value should be a list of strings (safe fallbacks again)
-            for romm_slug, local_names in data.items():
+            for romm_slug, local_names in mapping.items():
                 if not isinstance(local_names, list):
                     raise ValueError(f"Platform '{romm_slug}' must map to a list of strings, got {type(local_names).__name__}.")
 
                 if not all(isinstance(name, str) for name in local_names):
                     raise ValueError(f"Platform '{romm_slug}' contains non-string values.")
 
-            platform_map = data
+            return mapping
 
         except yaml.YAMLError as e:
-            logger.error(f"Failed to parse platform mapping YAML: {e}. Falling back to exact matching.")
-            platform_map = {}
+            logger.error(f"Failed to parse platform mapping YAML: {e}. Ignoring it.")
+            return {}
         except IOError as e:
-            logger.error(f"Failed to read platform mapping file: {e}. Falling back to exact matching.")
-            platform_map = {}
+            logger.error(f"Failed to read platform mapping file: {e}. Ignoring it.")
+            return {}
         except ValueError as e:
-            logger.error(f"{e} Falling back to exact matching.")
-            platform_map = {}
+            logger.error(f"{e} Ignoring it.")
+            return {}
         except Exception as e:
-            logger.error(f"Unexpected error while trying to read platform mapping file: {e}. Falling back to exact matching.")
-            platform_map = {}
-
-        return platform_map
+            logger.error(f"Unexpected error while trying to read platform mapping file: {e}. Ignoring it.")
+            return {}
 
     def get_romm_platform(self, local_platform_name: str) -> str | None:
         """Get the ROMM platform slug for a local platform folder name.
@@ -97,7 +114,13 @@ class RetroGameServer:
                 return romm_slug
         
         return None
-    
+
+    def romm_platforms(self, local_platform_name: str) -> list[str]:
+        """RomM slugs to search for a local folder's games, in order: the mapped one, then the folder's own name.
+        RomM 5.5 gave names such as fbneo and mame, mapped here to arcade, platforms of their own."""
+        mapped = self.get_romm_platform(local_platform_name)
+        return list(dict.fromkeys(slug for slug in (mapped, local_platform_name, local_platform_name.lower()) if slug))
+
     @classmethod
     def build_romm_library(cls,
                            romm_user: RommUser, on_page=None, local_platforms: Iterable[str] | None = None,
@@ -139,9 +162,8 @@ class RetroGameServer:
             return None
         ids = set()
         for folder in local_platforms:
-            slug = self.get_romm_platform(folder) or folder
-            if slug in slug_to_id:
-                ids.add(slug_to_id[slug])
+            if found := [slug for slug in self.romm_platforms(folder) if slug in slug_to_id]:
+                ids.update(slug_to_id[slug] for slug in found)
             else:
                 logger.log(unmatched_level, f"Platform folder '{folder}' does not match any RomM platform.")
         return sorted(ids) or None
@@ -181,6 +203,31 @@ class LocalLibrary:
     def __init__(self, sync_folders: List[Path]):
         self.sync_folders: List[Path] = sync_folders
         self.games: Dict[tuple[str, str], Game] = {}  # keyed by (platform folder name, game name)
+        self.held: list[dict] = []  # files that hold their game back, see hold_twins
+
+    def hold_twins(self) -> None:
+        """Hold each game with a file that sits in two platform folders with different contents. Both copies pair with one
+        RomM file, so syncing them would alternate RomM between the two."""
+        self.held = []
+        by_rom = defaultdict(list)
+        for game in self.games.values():
+            game.held = False
+            if game.is_matched:
+                by_rom[game.romm_id].append(game)
+        for rom_id, twins in by_rom.items():
+            if len(twins) < 2:
+                continue
+            copies = defaultdict(dict)  # (file name, core) -> {platform folder: path}
+            for game in twins:
+                self._rescan_local_saves_and_states(game)
+                for local in [*game.local_save_files, *game.local_state_files.values()]:
+                    copies[local.path.name, core_of(local.path, game.platform)][game.platform] = local.path
+            differing = [(name, paths) for (name, _), paths in copies.items() if len({file_md5(p) for p in paths.values()}) > 1]
+            for name, paths in differing:
+                logger.warning(f"Not syncing {twins[0].name}: {name} differs between /{' and /'.join(sorted(paths))}. Keep one in the web UI.")
+                self.held.append({"platform": twins[0].romm_platform, "file_name": name, "rom_id": rom_id, "paths": sorted(map(str, paths.values()))})
+            for game in twins:
+                game.held = bool(differing)
 
     def _rescan_local_saves_and_states(self, game: Game) -> None:
         """Rescans and refreshes the existing list of save and state files for a particular game."""
@@ -342,7 +389,10 @@ class LocalLibrary:
         for (platform_name, game_name), changed_files in game_changed_files.items():
             # Find or create the game
             matching_Game = self.get_game(platform_name, game_name)
+            gone = not any(path.exists() for path in changed_files)
             if not matching_Game:
+                if gone:
+                    continue
                 logger.info(f"[WATCHDOGSYNC] New game detected: {game_name}")
                 # Use one of the changed files to add a game. It will be named the same as the ROM by save file/state convention
                 matching_Game = self._add_new_game_from_watchdog_event(next(iter(changed_files)), romm_library)
@@ -354,8 +404,13 @@ class LocalLibrary:
 
             # Rescan the game's directory to pick up any new/updated save files.
             self._rescan_local_saves_and_states(matching_Game)
+            if gone and not (matching_Game.local_save_files or matching_Game.local_state_files):
+                # moved or deleted: syncing it would push an empty snapshot over the game's channel
+                del self.games[(platform_name, game_name)]
+                continue
             affected_games_dict[(platform_name, game_name)] = matching_Game
 
+        self.hold_twins()
         return list(affected_games_dict.values())
     # endregion
 
@@ -556,22 +611,18 @@ class LibraryScanner:
             # Narrow search to platform if available
             if game.platform:
 
-                matched_romm_slug = romm_library.get_romm_platform(game.platform)
-                logger.debug(f"{game.name} -- Matched platform {game.platform} to slug {matched_romm_slug}.")
-                if matched_romm_slug is not None:
-                    platform_games = [g for g in romm_library.library if g['platform_slug'] == matched_romm_slug]
-                    # platform_games = romm_library.library.filter(
-                    #     pl.col('platform_slug') == matched_romm_slug
-                    # )
-                else:  # fallback to directly check romm slug vs detected game.platform
-                    platform_games = [g for g in romm_library.library if g['platform_slug'] == game.platform]
-                
                 # Logic here checks for a column match to *fs_name*, not "name" from romm's api output.
                 # This is because ROMM strips regions and rewrites the filename for a cleaned up name, while Retroarch save files and states use the filename directly.
                 # For example: retroarch save srm: "Castlevania - Symphony of the Night (USA).srm", romm['name']: "Castlevania: Symphony of the Night"
                 # romm_library.library columns: 'fs_name' (full romm filename including region and extension i.e. "Metal Slug X (USA).chd")
                 #   I went with this way because it'd be reliable and broad enough, but there are other objects I could use.
-                matching_game_entry = [g for g in platform_games if game.name in (g['fs_name'], Path(g['fs_name']).stem)]  # fs_name lacks an extension for multi-file games
+                slugs = romm_library.romm_platforms(game.platform)
+                logger.debug(f"{game.name} -- Platform {game.platform} searches RomM platforms {slugs} in order.")
+                for slug in slugs:
+                    matching_game_entry = [g for g in romm_library.library if g['platform_slug'] == slug
+                                           and game.name in (g['fs_name'], Path(g['fs_name']).stem)]  # fs_name lacks an extension for multi-file games
+                    if matching_game_entry:
+                        break
 
                 game.ambiguous_roms = []
                 if len(matching_game_entry) > 1:

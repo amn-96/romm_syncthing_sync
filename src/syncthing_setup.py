@@ -22,7 +22,7 @@ Syncthing sees the sync folders under its own bind mounts, so its roots are aske
 import os
 import re
 import shutil
-from collections import deque
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -30,7 +30,7 @@ import requests
 
 from .config import IGNORED_EXTENSIONS
 from .cores import MINUI_PAKS, MINUI_TAGS, RETROARCH_FOLDERS, normalize_core
-from .library_classes import LibraryScanner
+from .library_classes import LibraryScanner, RetroGameServer
 from .syncthing import vote_root
 from .text import plural
 
@@ -246,11 +246,34 @@ def library_layout(local_roots: dict[str, Path | None], known: set[str] | None =
     return layouts
 
 
-def library_structure(local_roots: dict[str, Path | None]) -> list[dict]:
-    """Where the sync folders differ from the layout device setup expects: {kind, platform, note}, kind and platform empty for the whole library."""
+def holds_files(platform_dir: Path) -> bool:
+    return bool(sync_files(platform_dir) or any(sync_files(platform_dir / core) for core in sorted_cores(platform_dir)))
+
+
+def shared_platforms(local_roots: dict[str, Path | None], platform_map: dict, matched: dict[str, set[str]]) -> dict[str, list[str]]:
+    """RomM slug -> the platform folders that all feed it, for every slug fed by more than one. A folder feeds the platforms in
+    `matched` (those its games are matched to), or without any, the one the platform map gives it. A folder name is one folder
+    across the saves and states roots; folders without saves or states don't count."""
+    server = RetroGameServer([], platform_map)
+    folders = {p for root in local_roots.values() if root for p in subdirs(root) if holds_files(root / p)}
+    by_slug = defaultdict(list)
+    for folder in sorted(folders):
+        for slug in sorted(matched.get(folder) or [server.romm_platforms(folder)[0].lower()]):
+            by_slug[slug].append(folder)
+    return {slug: names for slug, names in by_slug.items() if len(names) > 1}
+
+
+def library_structure(local_roots: dict[str, Path | None], platform_map: dict | None = None,
+                      matched: dict[str, set[str]] | None = None) -> list[dict]:
+    """Where the sync folders differ from the layout device setup expects: {kind, platform, note}, kind and platform empty for the whole library.
+    A note about folders that feed one RomM platform also has that `slug`, the `folders` and the `id` that dismisses it."""
+    groups = {tuple(folders): slug for slug, folders in shared_platforms(local_roots, platform_map or {}, matched or {}).items()}
+    notes = [{"kind": "", "platform": "", "folders": list(folders), "slug": slug, "id": f"folders:{'+'.join(folders)}",
+              "note": f"{' and '.join(f'/{f}' for f in folders)} both sync to {slug}."
+                      + (f" romm_sync uses /{slug}." if slug in folders else "")}
+             for folders, slug in groups.items()]
     if local_roots["save"] == local_roots["state"]:
-        return [{"kind": "", "platform": "", "note": SINGLE_FOLDER_NOTE}]
-    notes = []
+        return [{"kind": "", "platform": "", "note": SINGLE_FOLDER_NOTE}, *notes]
     for kind, root in local_roots.items():
         for platform in subdirs(root) if root else []:
             loose, cores = sync_files(root / platform), sorted_cores(root / platform)
@@ -366,6 +389,28 @@ class Unit:
     unconfirmed: list[str] = field(default_factory=list)  # device ids whose folder name is a guess
 
 
+def one_per_device_folder(units, snap: dict, st_roots: dict[str, str], platform_map: dict) -> None:
+    """Two platform folders that would land in one folder on a device (genesis and megadrive both go to MD) would mix there, so
+    the device gets one: the one it already takes a share of, else the one named for the platform."""
+    by_target = defaultdict(list)
+    for unit in units:
+        for device, folder in unit.targets.items():
+            by_target[device, unit.kind, folder].append(unit)
+    for (device, _, _), rivals in by_target.items():
+        if len({u.parts[:1] for u in rivals}) < 2:
+            continue
+        shared = [PurePosixPath(f["path"]) for f in snap["folders"] if device in {d["deviceID"] for d in f["devices"]}]
+        taken = {path.relative_to(root).parts[0] for root in st_roots.values() if root
+                 for path in shared if path.is_relative_to(root) and path != PurePosixPath(root)}
+        kept = min((u.parts[0] for u in rivals), key=lambda p: (p not in taken, p != platform_names(p, platform_map)[0], p))
+        for unit in rivals:
+            if unit.parts[0] != kept:
+                unit.devices.remove(device)
+                del unit.targets[device]
+            else:
+                unit.note = f"Only /{kept} is shared: both folders use this one on the device."
+
+
 def ungrouped(folder: dict, group: str) -> bool:
     """Whether `folder` should be put in `group`: no group is wanted when it is empty, and Syncthing before 2.1 has no folder groups
     and sends no `group` key, so only an empty one can be set."""
@@ -403,8 +448,8 @@ class SyncthingSetup:
         return found
 
     def snapshot(self) -> dict:
-        my_id = self._call("GET", "/rest/system/status")["myID"]
-        return {"my_id": my_id, "devices": self._call("GET", "/rest/config/devices"), "folders": self._call("GET", "/rest/config/folders"),
+        status = self._call("GET", "/rest/system/status")
+        return {"my_id": status["myID"], "home": status.get("tilde", "~"), "devices": self._call("GET", "/rest/config/devices"), "folders": self._call("GET", "/rest/config/folders"),
                 "connections": self._call("GET", "/rest/system/connections")["connections"]}
 
     @staticmethod
@@ -503,7 +548,8 @@ class SyncthingSetup:
                     unit.targets[device], confirmed = target(scope, kind, parts, core, a["profile"], platform_map)
                     if not confirmed and device not in unit.unconfirmed:
                         unit.unconfirmed.append(device)
-        units = sorted(wanted.values(), key=lambda u: (KINDS.index(u.kind), u.path, u.slot))
+        one_per_device_folder(wanted.values(), snap, st_roots, platform_map or {})
+        units = sorted((u for u in wanted.values() if u.devices), key=lambda u: (KINDS.index(u.kind), u.path, u.slot))
         folders_at: dict[str, list[dict]] = {}
         for f in snap["folders"]:
             folders_at.setdefault(str(PurePosixPath(f["path"])), []).append(f)
@@ -566,6 +612,14 @@ class SyncthingSetup:
                     found[(device, folder["id"])] = {"device": device, "device_name": names.get(device, device[:7]), "folder_id": folder["id"],
                                                      "label": folder["label"], "path": folder["path"], "overlaps": hits}
         return list(found.values())
+
+    @staticmethod
+    def shares_touching(snap: dict, st_roots: dict[str, str], platforms: list[str]) -> tuple[list[dict], list[dict]]:
+        """(shares rooted at or inside one of these platform folders, shares that hold a whole sync root)."""
+        paths = [(f, PurePosixPath(re.sub(r"^~", snap["home"], f["path"]))) for f in snap["folders"]]
+        emptied = [PurePosixPath(root, platform) for root in st_roots.values() for platform in platforms]
+        return ([f for f, path in paths if any(path.is_relative_to(folder) for folder in emptied)],
+                [f for f, path in paths if any(PurePosixPath(root).is_relative_to(path) for root in st_roots.values())])
 
     def add_ignores(self, folder_id: str, patterns: list[str]) -> bool:
         """Add the `patterns` a folder lacks, keeping the ones it has. Returns whether any were added."""

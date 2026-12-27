@@ -163,6 +163,30 @@ States are tracked by file name, so `Game.state` and `Game.state1` are separate.
 
 Recommended: saves flat per platform, states in core folders (states only load in the core that wrote them). A RomM save that arrives with an emulator and no matching core folder waits under Needs you, where **Add to Local** puts it flat or in a core folder. The exception is the first fill of an empty library from the setup wizard: there every RomM file goes where the picked layout puts it, and core folders are created as needed. A file with no emulator always lands flat.
 
+### Two folders for one platform
+
+Two platform folders can feed the same RomM platform (`megadrive` and `genesis` both feed `genesis`). Their same-named files then pair with one RomM file and share one baseline, so only one folder should hold them. Needs You lists such folders under **Library Structure**. While a same-named file differs between them, its game is not synced; keep one copy under Needs You. A folder named for the RomM platform (`genesis`) takes priority: RomM-only files download there, and Consolidate merges only into it.
+
+A folder feeds the RomM platforms its games are matched to; a folder with no matched games counts for the platform the mapping gives it (section 4). So `mame/` and `fbneo/` with games on separate RomM platforms are not listed, while the same folders over an unsorted `arcade` library are. A folder name counts once across the saves and states roots, and empty folders don't count. **Dismiss** hides a note for that set of folders until you reset UI messages; a different set of folders is listed again.
+
+**Consolidate** moves everything in the other folders into the one you keep, in both roots, keeping relative paths; a core folder goes into the kept folder's folder for the same core, however it is spelled. It previews every file and does nothing until you confirm.
+
+**This is the one exception to "never newer-wins".** Where a file exists in more than one of the folders, the copy with the newest modification time takes the path and every other copy goes to the backup folder first. A state's screenshot follows its state. Modification times can be wrong (the [Android stale-modified-time bug](#android-stale-modified-time-bug) makes a newer save look older), which is why the preview marks what gets replaced and the losing copies are kept for `LOG_DB_RETENTION_DAYS`.
+
+History is keyed by file name and core, not by platform folder, so moved files keep their baselines and nothing is transferred for them. A full sync runs afterwards. Where the winning copy differs from the baseline it is pushed, or listed as a conflict if RomM changed too.
+
+It is refused when:
+
+- push-only mode is on;
+- a folder involved holds a Syncthing conflict copy listed under Needs You, or a symbolic link;
+- a game in a folder being emptied is matched to a RomM platform the kept folder doesn't search (the folder-name fallback in section 4, for example `fbneo/` games on RomM's `fbneo` platform when keeping `mame/`);
+- a share has to move and a device on it has no working Syncthing URL and API key, or another share already sits on the kept folder;
+- it can't ask Syncthing and a folder being emptied has a `.stfolder` marker.
+
+**Syncthing.** A move inside a share is a delete plus a create to every device on it, so a share on an emptied folder moves with the files: romm_sync removes it on the server and on each device (it asks for each device's Syncthing URL and API key), moves the files, then adds it back under the same id on the kept folder. The device's own folder doesn't change. Removing a folder drops its index, so nothing reads as deleted; a device's older copy of a replaced file can come back as a conflict copy. A share covering a whole sync root (the wizard's 1:1 profiles) passes the move on to its devices, and the confirmation says so. RetroArch sorting by content directory looks for saves under the ROM folder's name, so a device whose ROM folder is still `megadrive` no longer sees them and will create `saves/megadrive/` again with new saves: rename that ROM folder to match the one you kept. A device that is offline during the move and has newer changes can bring the old path back as well; the folder is then flagged again. Without `SYNCTHING_URL` and `SYNCTHING_API_KEY`, or when the roots can't be found in Syncthing, romm_sync can't check the shares and the confirmation says so.
+
+**By hand:** move the files into one folder in both roots, keeping core subfolders, delete the others, and point any share or device at the folder you kept.
+
 ## 5. Files that exist only in RomM
 
 RomM clients (the web player, Grout, Argosy) upload their own copies of saves, each as a separate RomM file such as `Game [2026-11-14_23-06-16].srm`. These look RomM-only even when Syncthing already has the same save. For each one, in order:

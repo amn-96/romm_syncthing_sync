@@ -11,6 +11,7 @@ from loguru import logger
 
 API_TIMEOUT = (10, 30)  # connect, read
 TRANSFER_TIMEOUT = (10, 120)  # connect, read: uploads and downloads of save files
+MAX_PAGE_SIZE = 1000  # RomM 5.5 answers 422 to a larger page
 CHANNELS_PER_REQUEST = 40  # a channel ID is 36 characters, and URLs past ~8 KB are refused
 
 if TYPE_CHECKING:
@@ -224,7 +225,7 @@ class RommUser:
         self.url = romm_url
         self.user = romm_username
         self.password = romm_password
-        self.api_limit = api_limit
+        self.api_limit = min(api_limit, MAX_PAGE_SIZE)
         self.auth_type = auth_type
         self.api_token = romm_api_token
         self._saves = None

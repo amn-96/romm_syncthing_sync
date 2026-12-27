@@ -19,6 +19,7 @@ from .conflict_resolution import ConflictResolution
 from .two_way_sync import TwoWaySync
 from .snapshots import SnapshotBlocked
 from .library_classes import LocalLibrary, RetroGameServer, LibraryScanner
+from .syncthing_setup import holds_files
 from .config import get_config, METADATA_FILE_FILTERS
 from .external_emu.switch_peanuts import TITLE_ID, is_switch_folder, load_titles, stage, stage_game
 from watchdog.events import FileSystemEventHandler
@@ -123,6 +124,7 @@ class SyncOrchestrator:
             lcl.sync_folders.append(staging_dir)
             lcl.build_local_library(only=[staging_dir])
         LibraryScanner.match_to_romm(list(lcl.games.values()), srv, unmatched_level)
+        lcl.hold_twins()
         
         return srv, lcl
 
@@ -188,7 +190,7 @@ class SyncOrchestrator:
 
         for game in games:
             SYNC_PROGRESS.advance()
-            if game.is_matched and id(game) not in skipped:
+            if game.is_matched and not game.held and id(game) not in skipped:
                 logger.debug(f"Pushing local save data for {game.name} to ROMM.")
                 try:
                     plan = engine.snapshots.plan(game) if engine else None
@@ -221,8 +223,9 @@ class SyncOrchestrator:
         only by a snapshot is not re-recorded until its files change."""
         refetch_failed = self._fetch_romm_data([game for game in games if game.romm_id in self.engine.touched_rom_ids])
         unread = {id(game) for game, _ in [*fetch_failed, *refetch_failed]}
-        read_games = [game for game in games if id(game) not in unread]
+        read_games = [game for game in games if id(game) not in unread and not game.held]
         self.engine.store.snapshot(self.engine, [*read_games, *unmatched], self.srv.library, partial or len(read_games) < len(games))
+        self.engine.store.kv_set("held_twins", self.lcl.held)
         self.engine.finish_run(checked=len(games), errors=len(failed))
 
     @staticmethod
@@ -241,11 +244,19 @@ class SyncOrchestrator:
 
     def _managed_platforms(self) -> dict[str, str]:
         """Map RomM platform slug -> local folder name for every platform folder under the sync dirs."""
+        folders = [platform_dir.name
+                   for sync_dir in self.lcl.sync_folders if sync_dir != self.app_cfg.external_staging_dir  # staged saves are push-only
+                   for platform_dir in sync_dir.iterdir()
+                   if platform_dir.is_dir() and not any(f in platform_dir.name for f in METADATA_FILE_FILTERS)]
+        # of two folders for one platform, pulls go to one that holds files
+        # the folder named for the platform takes priority (genesis over megadrive)
+        folders.sort(key=lambda name: (not any(holds_files(d / name) for d in self.lcl.sync_folders), name != self.srv.romm_platforms(name)[0]))
         managed = {}
-        for sync_dir in (d for d in self.lcl.sync_folders if d != self.app_cfg.external_staging_dir):  # staged saves are push-only
-            for platform_dir in sync_dir.iterdir():
-                if platform_dir.is_dir() and not any(f in platform_dir.name for f in METADATA_FILE_FILTERS):
-                    managed.setdefault(self.srv.get_romm_platform(platform_dir.name) or platform_dir.name, platform_dir.name)
+        for folder in folders:
+            managed.setdefault(self.srv.romm_platforms(folder)[0], folder)
+        for folder in folders:  # fallback platforms only go to folders no mapping claims
+            for slug in self.srv.romm_platforms(folder)[1:]:
+                managed.setdefault(slug, folder)
         return managed
 
     def _new_local_game(self, romm_game: dict, local_platform: str) -> Game:
@@ -270,13 +281,21 @@ class SyncOrchestrator:
             states_by_rom[state['rom_id']].append(state)
 
         stems = Counter((g['platform_slug'], Path(g['fs_name']).stem) for g in self.srv.library)
+
+        def shadowed(game: dict) -> bool:
+            """On a fallback platform, while the folder's own platform has a game of that name."""
+            first = self.srv.romm_platforms(managed[game['platform_slug']])[0]
+            return game['platform_slug'] != first and (first, Path(game['fs_name']).stem) in stems
+
         # A name two RomM games share can't be paired safely with local files (see LibraryScanner.match_to_romm)
         romm_games = {g['id']: g for g in self.srv.library
-                      if g['platform_slug'] in managed and stems[(g['platform_slug'], Path(g['fs_name']).stem)] == 1}
+                      if g['platform_slug'] in managed and stems[(g['platform_slug'], Path(g['fs_name']).stem)] == 1 and not shadowed(g)}
         local_games = {g.romm_id: g for g in self.lcl.games.values() if g.is_matched}
         games, failed = [], []
         for rom_id in (saves_by_rom.keys() | states_by_rom.keys() | self.settled_rom_ids) & romm_games.keys():
             game = local_games.get(rom_id) or self._new_local_game(romm_games[rom_id], managed[romm_games[rom_id]['platform_slug']])
+            if game.held:
+                continue
             game.set_romm_saves(saves_by_rom[rom_id])
             game.set_romm_states(states_by_rom[rom_id])
             try:

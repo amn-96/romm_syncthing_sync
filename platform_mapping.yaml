@@ -1,11 +1,12 @@
 # Platform mapping for ROMM Sync
+# Built into the image: you don't need a copy of this file.
 # The entry is the folder "slug" expected by romm and the list below is all the library folder names that will match to it.
-# If there is a library slug not in this list, it will attempt to match to the romm slug directly. So,
-#   **if your platform folder name already matches romm, you don't need to touch this**, even if it's not in this yaml!
-
-# Add your own to the list if needed, follwing the format:
+# A folder named after a romm slug always matches it, listed here or not.
+#
+# To add your own, make a file with only your entries and point PLATFORM_MAP_FILE at it:
 # <romm slug>:
 #   - <library folder name>
+# A folder name you list replaces its assignment here.
 # By default, this list attempts to cover for some common systems and alternative slugs used in MinUI/NextUI and Knulli.
 # It is NOT exhaustive. Please see https://docs.romm.app/4.5.0/Platforms-and-Players/Supported-Platforms/.
 
@@ -183,6 +184,9 @@ arcade:
   - arcade
   - mame
   - fba
+  - cps1
+  - cps2
+  - cps3
 
 neogeoarcade:
   - neogeoarcade
@@ -339,15 +343,6 @@ trs-80-color-computer:
 
 colecovision:
   - colecovision
-
-cps1:
-  - cps1
-
-cps2:
-  - cps2
-
-cps3:
-  - cps3
 
 creativision:
   - creativision

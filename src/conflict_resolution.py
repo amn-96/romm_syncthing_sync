@@ -7,9 +7,9 @@ from pathlib import Path
 import requests
 from loguru import logger
 
-from .cores import RETROARCH_FOLDERS, normalize_core
+from .cores import RETROARCH_FOLDERS, core_of, normalize_core
 from .games_class import Game, SaveFile, SaveState
-from .layout_migration import plan_migration, screenshot
+from .layout_migration import Merge, plan_migration, screenshot
 from .library_classes import LibraryScanner
 from .request_errors import describe_rejection
 from .snapshots import Plan, snapshot_extras
@@ -282,25 +282,75 @@ class ConflictResolution:
             return
         if not any(s["file_name"] == row["file_name"] and (s.get("emulator") or "") == emulator for s in romm_saves):
             local = local_copy("save", path, row["platform_id"], emulator, datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc))
-
-            def upload() -> dict:
-                response = self.sync.user.saves.add(obj=local, rom_id=row["rom_id"], emulator=emulator)
-                if "id" not in response:
-                    raise RuntimeError(describe_rejection(response))
-                return response
-            self.sync.push(row["rom_id"], "save", local, upload)
+            self._upload(row["rom_id"], "save", local)
         self.delete_from_romm(row | {"emulator": emulator})
 
+    def _upload(self, rom_id: int, kind: str, local: SaveFile | SaveState) -> dict:
+        """Add a sync-folder file to RomM, log the push and return RomM's row. Raises when RomM rejects it."""
+        replies = []
+
+        def upload() -> dict:
+            response = getattr(self.sync.user, f"{kind}s").add(obj=local, rom_id=rom_id, emulator=local.emulator)
+            if "id" not in response:
+                raise RuntimeError(describe_rejection(response))
+            replies.append(response)
+            return response
+        self.sync.push(rom_id, kind, local, upload)
+        return replies[0]
+
+    def replace_romm_copies(self, rom_id: int) -> tuple[int, int]:
+        """Back up and delete every save and state RomM holds for a game, then upload the sync folder's, each under its core folder's
+        emulator. Not for games on snapshots, whose history holds those files. Returns how many were deleted and uploaded."""
+        rows = [row for row in self.sync.store.library()
+                if row["rom_id"] == rom_id and row["local_path"] and row["status"] != "blocked" and Path(row["local_path"]).exists()]
+        if not rows:
+            raise RuntimeError("The sync folder holds no saves or states for this game.")
+        deleted = 0
+        for kind in ("save", "state"):
+            for romm in getattr(self.sync.user, f"{kind}s").get(rom_id, rows[0]["platform_id"]):
+                self.delete_from_romm({"rom_id": rom_id, "kind": kind, "file_name": romm["file_name"], "emulator": romm["emulator"] or "",
+                                       "romm_file_id": romm["id"], "romm_hash": romm.get("content_hash"), "romm_updated_at": romm["updated_at"]})
+                deleted += 1
+        for row in rows:
+            local = self._local_file(row)
+            response = self._upload(rom_id, row["kind"], local)
+            fields = romm_fields(response, file_md5(local.path))
+            self.sync.store.update_library_row(row | {"romm_file_id": fields["romm_id"], "romm_hash": fields["romm_hash"],
+                                                      "romm_updated_at": fields["romm_updated_at"], "romm_size": local.path.stat().st_size,
+                                                      "romm_snapshot_id": None, "status": "synced", "note": None})
+        logger.info(f"Replaced RomM's copies of ROM {rom_id}: deleted {deleted}, uploaded {len(rows)}")
+        return deleted, len(rows)
+
+    def consolidate(self, merges: list[Merge], emptied: list[Path]) -> None:
+        """Apply layout_migration.plan_consolidation, then remove the folders in `emptied` that hold nothing any more.
+        History is keyed by file name and core, not by platform folder, so moved files keep their baselines."""
+        rom_ids = {row["local_path"]: row["rom_id"] for row in self.sync.store.library() if row["local_path"]}
+        for merge in merges:
+            if merge.action != "move":
+                loser = merge.target if merge.action == "replace" else merge.source
+                backup_path = self._backup(rom_ids.get(str(loser), 0), loser.name, loser.read_bytes())
+                logger.info(f"Backed up {loser} to {backup_path.name}")
+            if merge.action == "discard":
+                merge.source.unlink()
+            else:
+                merge.target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(merge.source, merge.target)
+                logger.info(f"Moved {merge.source} to {merge.target}")
+        for folder in filter(Path.is_dir, emptied):
+            for directory in [*sorted((d for d in folder.rglob("*") if d.is_dir()), reverse=True), folder]:
+                if not any(directory.iterdir()):
+                    directory.rmdir()
+
     def resolve_library_duplicate(self, keep: Path, others: list[Path]) -> None:
-        """Keep one copy of a file that sits in both the platform folder and a core folder; the others move to the backup folder."""
+        """Keep one copy of a file that sits in both the platform folder and a core folder; the others are deleted (delete_file)."""
         for path in others:
-            self._backup(0, path.name, path.read_bytes())
-            path.unlink()
+            self.delete_file(path)
         logger.info(f"Kept {keep} over {len(others)} duplicate(s) in other folders")
 
     def delete_file(self, path: Path) -> None:
         """Delete a sync-folder file and a state's screenshot, backing both up. Its RomM copy goes too, or the next sync would bring
-        the file back, unless another local file is paired with that copy."""
+        the file back, unless another local file is paired with that copy. A file whose name matches no ROM has no paired copy: RomM's
+        is then the one with its name and core that no local file holds."""
         rows = self.sync.store.library()
         row = next((r for r in rows if r["local_path"] == str(path)), None)
         if row:
@@ -309,6 +359,13 @@ class ConflictResolution:
                 self.delete_from_romm(row)
             else:
                 self.sync.store.delete_library_row(row)
+        else:
+            platform = next(path.relative_to(root).parts[0] for root in self.sync.cfg.sync_dirs if path.is_relative_to(root))
+            key = (platform, path.name, core_of(path, platform) or "")
+            for unpaired in rows:
+                if (not unpaired["local_path"] and unpaired["romm_file_id"]
+                        and (unpaired["local_platform"], unpaired["file_name"], unpaired["emulator"]) == key):
+                    self.delete_from_romm(unpaired)
         for doomed in (path, screenshot(path)):
             if doomed.exists():
                 backup_path = self._backup(row["rom_id"] if row else 0, doomed.name, doomed.read_bytes())

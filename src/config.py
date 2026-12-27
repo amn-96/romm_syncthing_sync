@@ -193,10 +193,10 @@ class Config:
             self.PUSH_ONLY = True
             self.PUSH_ONLY_BECAUSE = f"a sync folder is read-only ({', '.join(d.name for d in read_only_dirs)})"
 
-        # Validate platform mapping file (optional - will fallback to exact matching)
+        # Validate the user's platform mapping file (optional)
         if (self.PLATFORM_MAP_PATH is not None) and (not self.PLATFORM_MAP_PATH.exists()):
-            logger.warning(f"Platform mapping file not found: {self.PLATFORM_MAP_PATH}. Will use exact platform slug matching only.")
-            self.PLATFORM_MAP_PATH = None  # this allows NO platform map path
+            logger.warning(f"Platform mapping file not found: {self.PLATFORM_MAP_PATH}. Using the bundled mapping only.")
+            self.PLATFORM_MAP_PATH = None  # the user file is optional
         
         if errors:
             raise ValueError(f"Configuration errors: {', '.join(errors)}")

@@ -45,7 +45,7 @@ Gaming Devices (RetroArch, etc.)
 ```
 
 # Quickstart
-Download `docker-compose.yml`, `.env.example`, and `platform_mapping.yaml` to a directory of your choice. Rename `.env.example` to `.env` and set `env_file: .env` in the compose file (it works as written too). The compose file pulls the latest image and should not need other edits; everything is configured in `.env`.
+Download `docker-compose.yml` and `.env.example` to a directory of your choice. Rename `.env.example` to `.env` and set `env_file: .env` in the compose file (it works as written too). The compose file pulls the latest image and should not need other edits; everything is configured in `.env`.
 
 ## Supported Folder Structures
 I wrote this mainly for my uses, so it's probably not taking every possible folder structure into account.
@@ -104,7 +104,6 @@ STATE_SYNC_FOLDER=/path/to/states
 # Optional: saves from standalone emulators (Switch via Peanuts Native). Also uncomment its mount in docker-compose.yml.
 # STANDALONE_EMU_SYNC_FOLDER=/path/to/standalone_emu
 
-PLATFORM_MAP_FILE=./platform_mapping.yaml
 DATA_DIR=./romm_sync_data
 
 # Central Syncthing: Required for the Syncthing Share Wizard and recommended either way.

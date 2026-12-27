@@ -86,7 +86,7 @@ The **filter** icon, beside the search box, opens the **All / Conflicts / One Si
 
 ## 3. Resolving things
 
-After an upgrade, a dismissable notice at the top of "Needs you" can introduce a new feature that needs a setting, such as `ROMM_SNAPSHOTS` while it is unset. Dismissed, it does not return.
+After an upgrade, a dismissable notice at the top of "Needs you" can introduce a new feature that needs a setting, such as `ROMM_SNAPSHOTS` while it is unset, or a RomM change that affects your library, such as RomM 5.5's arcade platforms when a sync folder is named `mame`, `fbneo`, `fba` or `cps1`-`cps3`. Dismissed, it does not return.
 
 Click a card in "Needs you" to open that game's issues. Each file is shown side by side, the Syncthing copy and the RomM copy, with its modified time, size and the first characters of its md5. Pick **Keep Syncthing copy** or **Keep RomM copy**. The copy you did not keep is saved to the backup folder first, and the file then syncs normally. There are two cases, which differ in what the app knows.
 
@@ -154,8 +154,9 @@ The maintenance menu (the cog beside it) starts with a read-only **Server info**
 
 - **Unmatched games.** Below the overview and above the application log, a collapsed list of local games that match no RomM game, with a hint to check the platform mapping and the ROM's file name. It is informational: nothing is held or changed.
 - **Application log.** The most recent log lines, collapsed by default, in the same colors as the terminal.
-- **Game history.** Click any file row to see every push, pull, match and resolution for that game, including failed transfers.
-- **Notes under "Needs you".** Games whose history is orphaned (the ROM was removed or re-added in RomM) and files that exist both in a platform folder and a core folder (only the newest copy is synced).
+- **Library Structure.** Notes under "Needs you" about folder layout, in a section you can fold. Two folders that feed one RomM platform get a dismissible note with a **Consolidate** button, which previews the merge and states that the newest copy wins before you confirm ([details](SYNC_STRATEGY.md#two-folders-for-one-platform)).
+- **Game history.** Click any file row to see every push, pull, match and resolution for that game, including failed transfers. **Replace RomM's copies**, at the bottom of that view, backs up and deletes RomM's saves and states for the game, then uploads the sync folder's under their cores. Files only in RomM are not re-uploaded. Not offered for games on snapshots.
+- **Notes under "Needs you".** Games whose history is orphaned (the ROM was removed or re-added in RomM) and files that exist both in a platform folder and a core folder (only the newest copy is synced; **Keep this copy** backs up and deletes the others, along with their RomM copies).
 
 Every action that writes shares one lock with the sync loop, so a click waits for a running sync to finish.
 

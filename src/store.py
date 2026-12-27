@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import threading
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -80,6 +81,13 @@ class Store:
 
     def library(self) -> list[dict]:
         return self._query("SELECT * FROM library ORDER BY platform_name, game_name, file_name")
+
+    def folder_platforms(self) -> dict[str, set[str]]:
+        """Platform folder -> the RomM platforms the games with files in it are matched to."""
+        platforms = defaultdict(set)
+        for row in self._query("SELECT DISTINCT local_platform, platform_slug FROM library WHERE local_path IS NOT NULL"):
+            platforms[row["local_platform"]].add(row["platform_slug"])
+        return dict(platforms)
 
     def library_row(self, rom_id: int, kind: str, file_name: str, emulator: str) -> dict | None:
         rows = self._query("SELECT * FROM library WHERE rom_id=? AND kind=? AND file_name=? AND emulator=?", (rom_id, kind, file_name, emulator))
@@ -266,6 +274,13 @@ def game_rows(sync: "TwoWaySync", game: Game, romm_game: dict) -> list[dict]:
         rows += [build_row(sync, game, romm_game, kind, None, romm) for romm in romms if not local_for(romm, locals_, romms)]
     return rows
 
+def local_device(sync: "TwoWaySync", row: dict, path: Path) -> str | None:
+    # overlapping Syncthing folders can each name a different modifier later on, so content already pushed keeps the device recorded then
+    baseline = sync.store.baseline(*(row[c] for c in KEY))
+    if baseline and baseline["action"] == "push" and baseline["local_hash"] == row["local_hash"] and baseline["device"] not in (None, "Syncthing"):
+        return baseline["device"]
+    return sync.resolver.modified_by(path) if sync.resolver else None
+
 def build_row(sync: "TwoWaySync", game: Game, romm_game: dict, kind: str, local: SaveFile | SaveState | None, romm: SaveFile | SaveState | None) -> dict:
     ref = local or romm
     row = {"rom_id": game.romm_id, "kind": kind, "file_name": ref.path.name, "emulator": ref.emulator or "",
@@ -276,7 +291,8 @@ def build_row(sync: "TwoWaySync", game: Game, romm_game: dict, kind: str, local:
     if local:
         stat = local.path.stat()
         row |= {"local_path": str(local.path), "local_hash": file_md5(local.path), "local_mtime": iso(stat.st_mtime),
-                "local_size": stat.st_size, "local_device": sync.resolver.modified_by(local.path) if sync.resolver else None}
+                "local_size": stat.st_size}
+        row["local_device"] = local_device(sync, row, local.path)
     if romm:
         row |= {"romm_file_id": romm.id, "romm_hash": sync.romm_hash(game.romm_id, kind, romm),
                 "romm_updated_at": romm.modified_at.isoformat(), "romm_size": romm.size, "romm_snapshot_id": romm.snapshot_id}

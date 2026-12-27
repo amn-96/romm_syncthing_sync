@@ -1,30 +1,30 @@
 # Syncthing setup
 
-A web UI wizard that works out which Syncthing shares each handheld needs and creates them on your central Syncthing. With a device's own Syncthing URL and API key it can also accept the shares on the device. It never deletes files or touches RetroArch's configs. Open it from the Tools button (the grid icon in the top bar): **Syncthing Share Wizard**.
+## Overview
 
-## Walkthrough
+The Syncthing Share Wizard is a web UI wizard that sets up save and state syncing for your handhelds. It:
 
-### Getting Started (No Existing Library)
+- Reads your library. An empty one is filled from RomM, or created as empty platform folders using ES-DE's names.
+- Splits out per-platform and per-core folders into the shares each supported firmware needs.
+- Creates those shares on your central Syncthing and adds every device you select, laid out for its firmware.
+- Optionally, with a device's Syncthing URL and API key, accepts the shares on the device and turns on file versioning. Without them you accept the shares by hand.
+
+It never deletes files or touches RetroArch's configs. Open it from the Tools button (the grid icon in the top bar): **Syncthing Share Wizard**.
+
+## Prerequisites
+
+- **Central Syncthing URL and API key** (Syncthing GUI, Actions, Settings). Blank fields use `SYNCTHING_URL` and `SYNCTHING_API_KEY`.
+- **Permissions:** romm_sync and Syncthing must be able to write each other's files. See [Files](../CONFIGURATION_GUIDE.md#files).
+- **Devices paired** with the central Syncthing. With none paired, the wizard still creates the shares for devices you add later.
+- **A supported folder layout.** Recommended: [separate save and state folders](../CONFIGURATION_GUIDE.md#separate-save-and-state-parents-recommended), with [saves per platform and states per platform and core](../CONFIGURATION_GUIDE.md#sorting-by-core-and-content-directory). With one shared folder (`ALL_SYNC_FOLDER`) only the 1:1 profiles are offered.
+
+## Using the wizard
+
+### New library
 
 For an empty library. The wizard creates the platform folders, fills them from RomM, then shares them with your devices.
 
-**Before you start**
-
-- The central Syncthing's URL and API key (Syncthing GUI, Actions, Settings). Blank fields use `SYNCTHING_URL` and `SYNCTHING_API_KEY`.
-- The saves and states roots as Syncthing sees them. They differ from this app's paths when containers mount folders differently. The wizard finds them ([how](#how-the-wizard-finds-your-folders)).
-- Devices already paired with the central Syncthing. With none paired, the wizard still creates the shares for devices you add later.
-- Optional, per device: its own Syncthing URL and API key. Without them you accept the shares on the device by hand.
-
-**Library layout.** Recommended: saves per platform, states per platform and core.
-
-```
-SAVES/gba/Game.srm
-STATES/gba/mGBA/Game.state1
-```
-
-In RetroArch, turn on "Sort Save Files into Folders by Content Directory", and both "Sort Save States into Folders by Content Directory" and "by Core Name". Saves need no core folder. States only load in the core that wrote them, so they must be sorted by core. The wizard never changes RetroArch, so your pick has to match its settings. Only platform folders that hold nothing yet follow your pick; the rest follow what is already on the server. Anything but the recommendation shows "Custom layout" with **Use recommended**.
-
-Keep saves and states in separate folders (`SAVE_SYNC_FOLDER`, `STATE_SYNC_FOLDER`). With one shared folder (`ALL_SYNC_FOLDER`, as in Knulli) states can't be kept apart by core, so only the 1:1 profiles are offered.
+In RetroArch, turn on "Sort Save Files into Folders by Content Directory", and both "Sort Save States into Folders by Content Directory" and "by Core Name". The layout you pick in the wizard has to match these settings. It applies only to platform folders that hold nothing yet; the rest follow what is already on the server. Anything but the recommendation shows "Custom layout" with **Use recommended**.
 
 **1. Empty Library card.** When the app starts with no platform folders under either root, Needs You shows this card. It stays until you finish the wizard. **Get started** opens it.
 
@@ -69,12 +69,12 @@ Either button creates a folder per platform under both roots. A fill also downlo
 | Unconfirmed | The folder name on the device is a guess |
 | Why is this shared twice? | A second share of the same server folder, for a device that keeps one folder per core |
 
-### Getting Started (Existing Library)
+### Existing library
 
-For a library that already has platform folders. Open the wizard from **Tools**, **Syncthing Share Wizard**. It starts at Connect, with no Library or Layout steps. The prerequisites and layout recommendation above apply. Platforms shows the layout it detected (a root with no files yet asks you), and Needs You lists differences under **Library Structure**. These are notes; everything still syncs with RomM.
+For a library that already has platform folders. Open the wizard from **Tools**, **Syncthing Share Wizard**. It starts at Connect, with no Library or Layout steps. Platforms shows the layout it detected (a root with no files yet asks you), and Needs You lists differences under **Library Structure**. These are notes; everything still syncs with RomM.
 
 1. **Connect.** As above.
-2. **Devices.** Tick the devices to set up (each shows its share count) and pick its firmware. The firmware decides where each share lands on the device ([how](#how-the-on-device-path-is-chosen)). The roots come from Connect ([how](#how-the-wizard-finds-your-folders)). With a device URL and API key the wizard accepts the shares on the device. Without them you do. **RetroArch 1:1** has no fixed folder, so it also asks for RetroArch's saves and states folders on the device (Settings, Directory). With those and the URL and key, the wizard accepts the shares there. Leave a folder blank to accept that share on the device yourself. Unticked devices are left alone.
+2. **Devices.** Tick the devices to set up (each shows its share count) and pick its firmware. The firmware decides where each share lands on the device ([how](#on-device-paths)). The roots come from Connect ([how](#finding-your-folders)). With a device URL and API key the wizard accepts the shares on the device. Without them you do. **RetroArch 1:1** has no fixed folder, so it also asks for RetroArch's saves and states folders on the device (Settings, Directory). With those and the URL and key, the wizard accepts the shares there. Leave a folder blank to accept that share on the device yourself. Unticked devices are left alone.
 3. **Platforms.** Each device starts with the platforms it already has shares for, marked with a green dot. The **Shared** filter lists them.
 4. **Conflicts.** Overlapping shares, each with a tick box. Ticked rows take that device off the old share when you apply. The share and its files stay.
 
@@ -86,9 +86,9 @@ For a library that already has platform folders. Open the wizard from **Tools**,
 
    For RetroArch 1:1 with no folder entered, the folder header reads "RetroArch saves folder" with no path. Apply still creates the share on the central Syncthing with the device added, then stays open and lists each share left for you: accept it on the device and choose RetroArch's folder.
 
-## Implementation Details
+## How it works
 
-### How the wizard finds your folders
+### Finding your folders
 
 Syncthing may see your sync folders under other paths (another container or machine). On Connect the app places a hidden anchor folder in each root (`.romm-sync-<id>-save` and `-state`, each with a README) and browses Syncthing's folder listing until it finds them. The folder holding an anchor is that root as Syncthing sees it. The search starts from paths you entered, `SAVE_SYNC_FOLDER` / `STATE_SYNC_FOLDER` and its own guess, then from `/`, and gives up after a limited search. A new install ID replaces older anchors.
 
@@ -104,7 +104,7 @@ In push-only mode the app can't write the anchor, so a root can reach Not confir
 
 Whole-root shares ignore `/.romm-sync-*`, so devices never receive the anchors. They are safe to leave; deleting one only means the wizard asks for the path again. Shares already on your Syncthing are matched by path and reused, never duplicated.
 
-### How the on-device path is chosen
+### On-device paths
 
 Your saves and states roots hold everything, laid out as `<root>/<platform>/[<core>/]<files>`. A device that keeps the RetroArch layout gets a whole root. Other firmware gets narrower shares carved out of it, one per platform or per platform and core. These overlap the whole-root shares on the server on purpose. Platforms are the folders your platform map or RomM library knows, empty ones included.
 
@@ -117,6 +117,8 @@ Your saves and states roots hold everything, laid out as `<root>/<platform>/[<co
 
 `/run/muos/storage` is whichever SD card muOS keeps its data on. `<platform>` on muOS is the server's folder name. `<TAG>` is the system's pak tag (`GBA`, `SFC`, `PS`), following MinArch's own folders.
 
+#### Cores, saves and states
+
 **Core menu.** Per-core firmware (muOS Pickles, MinUI / NextUI) shows the cores it keeps each ticked platform's files per, default first. Tick any number; at least one stays ticked. Untouched, the picks are the cores whose folders the server already has, else every MinUI pak core (they all ship) or muOS's default. One set of ticks covers saves and states. A platform with no cores shows "Platform folder only" and is shared as one folder.
 
 **Saves**
@@ -127,6 +129,8 @@ Your saves and states roots hold everything, laid out as `<root>/<platform>/[<co
 
 **States are always per core.** Each picked core gets `<platform>/<core>/`, created empty on the server if missing, and shared to `<TAG>-<core>` on MinUI/NextUI. A core is never fed from another core's folder. Loose states beside core folders stay off the device. A platform with only loose states, or kept by platform, is skipped.
 
+#### Firmware notes
+
 **Unconfirmed names.** When no device folder name can be worked out (a platform with no MinUI tag, or a muOS platform with no known core, 3DO for example), the name is a guess and tagged **Unconfirmed**. The share is made on the central Syncthing but not accepted on the device.
 
 **Nintendo DS on muOS** runs in standalone DraStic, so its saves go to `/run/muos/storage/save/drastic/backup`.
@@ -136,6 +140,21 @@ Your saves and states roots hold everything, laid out as `<root>/<platform>/[<co
 **muOS RetroArch 1:1** is for muOS devices that play through RetroArch, which needs the same sort settings as the library. Pickles and RetroArch states don't load in each other, so pick one profile per device.
 
 **RetroArch 1:1** (Android, Knulli) has no fixed folder, since the wizard can't know where RetroArch keeps its saves and states on the device. Enter RetroArch's saves and states folders on the Devices step and, with the device's URL and key, Apply accepts the shares there. The folder must match RetroArch's directory settings and sort options; a wrong path syncs into a folder RetroArch never reads. Leave it blank and Apply lists the share for you to accept on the device.
+
+### Genesis and Mega Drive
+
+`genesis/`, `megadrive/`, `md/` and `megadrivejp/` all sync to RomM's `genesis` platform. Files that exist only in RomM download into `genesis/`, unless it is empty or missing and another of these holds files.
+
+With both `genesis/` and `megadrive/`:
+
+- 1:1 profiles and muOS Pickles get both folders, under the same names.
+- MinUI / NextUI gets one, as `MD`: the folder the device already shares, else `genesis/`.
+- A file that differs between the two pauses that game until you keep one copy under **Needs You**.
+
+**Consolidate** (Needs You, Library Structure) merges them into `genesis/`; the newest file wins and the other is backed up.
+
+- `megadrive/` shares are re-pointed to `genesis/`. This needs each device's URL and API key, with the device online. The folder on the device doesn't change.
+- On 1:1 devices the files move to `genesis/`, so rename a `megadrive` ROM folder to `genesis` or those games start with no save.
 
 ### What it can and can't do
 
@@ -157,7 +176,7 @@ Your saves and states roots hold everything, laid out as `<root>/<platform>/[<co
 
 **Untested.** muOS on a single SD card, and creating a share on a muOS device. The muOS paths are confirmed only on a CubeXX with two cards.
 
-### Edge cases
+## Edge cases
 
 Each entry is a situation and what the wizard does about it.
 
