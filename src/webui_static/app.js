@@ -190,6 +190,10 @@ const FEATURE_NOTICES = {
       to it, and add this bind mount to your compose file to use this feature:</p>
       <p><code>- \${STANDALONE_EMU_SYNC_FOLDER}:/external_emu</code></p>`,
   },
+  "arcade-platforms-3.2.0": {
+    title: "RomM 5.5 split arcade platforms",
+    body: `<p><code>mame</code>, <code>fbneo</code> and <code>fba</code> split from <code>arcade</code>; <code>cps1</code>-<code>cps3</code> merged into it. Check where RomM lists your games.</p>`,
+  },
 };
 const SHARE_WIZARD_NOTICE = "share-wizard-3.0.0";  // a FEATURE_NOTICES entry shown as the Tools coachmark, not as a card
 // A dismissable card atop Needs You: the title shares its line with Dismiss, so the body gets the full width
@@ -204,8 +208,20 @@ function renderNeedsYou() {
   const head = `<div class="section-head"><h2>Needs You</h2>${groups.length ? `<span class="count">${plural(needCount(), "issue")} in ${plural(groups.length, "game")}</span>` : ""}</div>`;
   const orphanList = orphans.length ? `<div class="sub-head with-action"><span>No longer in RomM (history only)</span><button class="pill" data-clear-orphans>Clear</button></div><ul class="info-list">
       ${orphans.map((o) => `<li><strong>${esc(o.file_name)}</strong> (ROM ${o.rom_id}), last synced ${ago(o.last_ts)}. The game was removed or re-added in RomM.</li>`).join("")}</ul>` : "";
-  const structure = state.library_structure.length ? `<div class="sub-head" ${tip(LAYOUT_TIP)}>Library Structure</div><ul class="info-list">
-      ${state.library_structure.map((n) => `<li>${n.platform ? `<strong>/${esc(n.platform)}</strong> ${n.kind}s: ` : ""}${esc(n.note)}${n.fix && !state.push_only ? ` <button class="pill" ${tip(LAYOUT_FIX_TIP, false)} data-fix-kind="${n.kind}" data-fix-platform="${esc(n.platform)}">Fix</button>` : ""}</li>`).join("")}</ul>` : "";
+  const structureNotes = state.library_structure.filter((n) => !warningDismissed(n.id));
+  const structureList = () => `<ul class="info-list">
+      ${structureNotes.map((n) => {
+        const fix = n.fix && !state.push_only ? `<button class="note-fix" ${tip(LAYOUT_FIX_TIP, false)} data-fix-kind="${n.kind}" data-fix-platform="${esc(n.platform)}">Fix</button>` : "";
+        const actions = [
+          n.folders && !state.push_only ? `<button class="pill" data-consolidate="${esc(n.slug)}">Consolidate</button>` : "",
+          n.id ? `<button class="pill" data-dismiss-warning="${esc(n.id)}">Dismiss</button>` : "",
+        ].join("");
+        const text = `${n.platform ? `<strong>/${esc(n.platform)}</strong> ${n.kind}s: ` : ""}${esc(n.note)}`;
+        return fix ? `<li class="fixable"><span>${text}</span>${fix}</li>` : `<li>${text}${actions && `<div class="note-actions">${actions}</div>`}</li>`;
+      }).join("")}</ul>`;
+  const structureSummary = `<summary><span class="chev">▶</span>Library Structure<span class="n">${structureNotes.length}</span>${helpIcon(LAYOUT_TIP)}</summary>`;
+  const structure = structureNotes.length
+    ? tree("structure", "structure", false, structureSummary, structureList, treeOpen.get("structure") ?? true) : "";
   if (state.library_empty) {
     const onPurpose = state.library_vanished
       ? `<p>If this was on purpose, please restart the app and use the “Get Started” onboarding steps to re-baseline your library. This will also reset the sync history.</p>
@@ -243,7 +259,9 @@ const onDisk = (g, f) => !!(f.local || echoOf(g, f));
 // One file of a game: the Syncthing copy beside the RomM copy, under the folder it sits in. An open conflict opens its card.
 function fileRow(g, f, hit) {
   const attrs = isOpen(f) ? `data-rom="${g.rom_id}" data-file="${esc(f.file_name)}" data-emu="${esc(f.emulator)}" data-kind="${f.kind}"` : `data-hist="${g.rom_id}"`;
-  const copy = (c, missing) => (c ? `<span class="when">${ago(c.modified_at)}<small>${esc(c.device)}</small></span>` : `<span class="when missing">${missing}</span>`);
+  // a side's own modified time is when the device wrote or RomM received it, which differ for identical content
+  const syncedAt = f.status === "synced" && f.last_synced;
+  const copy = (c, missing) => (c ? `<span class="when">${ago(syncedAt || c.modified_at)}<small>${esc(c.device)}</small></span>` : `<span class="when missing">${missing}</span>`);
   const echo = echoOf(g, f), disk = f.local ? f : echo;
   return `<button class="file-row ${isOpen(f) ? "conflict" : ""} ${hit ? "hit" : ""}" ${attrs}>
     <span class="kind">${f.kind}</span><span class="fname"><span>${markQuery(f.file_name)}</span>${disk ? `<small>${esc(g.fs_folder)}/${disk.core ? `${esc(disk.core)}/` : ""}</small>` : ""}</span>
@@ -501,7 +519,7 @@ function placeMenuPanel(panel = $("#menu-panel"), toggle = $("#menu-toggle")) {
   panel.removeAttribute("style");
   const button = toggle.getBoundingClientRect();
   Object.assign(panel.style, sheetLayout.matches
-    ? { bottom: `${innerHeight - $("#bottombar").getBoundingClientRect().top}px` }
+    ? { bottom: `${$("#bottombar").getBoundingClientRect().height}px` }
     : { top: `${button.bottom + 10}px`, right: `${document.documentElement.clientWidth - button.right}px` });
 }
 const STICKY_TOP_PX = 12;  // keep in sync with .bottombar { top } in styles.css
@@ -666,19 +684,23 @@ function bulkConfirm(copies) {
 }
 
 // One block per duplicated file: every copy with its folder, newest first; keeping one backs up and removes the rest.
-function libraryIssue(d) {
+function libraryIssue(d, why = d.cross ? "Not syncing until you keep one." : "") {
   const reason = state.push_only ? PUSH_ONLY_REASON : "";
   const newest = d.copies.reduce((a, c) => (new Date(c.modified_at) > new Date(a.modified_at) ? c : a));
   const rows = [...d.copies].sort((x, y) => new Date(y.modified_at) - new Date(x.modified_at)).map((c) => `
       <div class="st-copy">
-        <div class="copy">${copyLine({ modified_at: c.modified_at, size_bytes: c.size_bytes, device: c.folder === d.platform ? "Platform folder" : `Core folder ${c.folder}` }, c === newest && "Newer")}</div>
+        <div class="copy">${copyLine({ modified_at: c.modified_at, size_bytes: c.size_bytes, device: d.cross ? `/${c.folder}` : c.folder === d.platform ? "Platform folder" : `Core folder ${c.folder}` }, c === newest && "Newer")}</div>
         <div class="st-actions"><button class="pill use" data-keep-dup="${esc(c.path)}" ${blockedBy(reason)}>Keep this copy</button></div>
       </div>`).join("");
   return `<div class="issue">
       <div class="issue-head"><span class="kind">library</span><span class="fname">${esc(d.file_name)}</span></div>
+      ${why ? `<div class="why soft">${esc(why)}</div>` : ""}
       <div class="side compact st">${rows}</div>
     </div>`;
 }
+
+const keepDuplicate = (path, after) => confirmAction("You are choosing <strong>Keep this copy</strong>. The other copies of this file will be deleted, including any that are on your RomM server. A backup is kept.",
+  () => post("/api/library-duplicates/resolve", { keep: path }, `Kept ${path.split("/").slice(-2).join("/")}.`, after));
 
 const snapshotCounts = (c) => `${plural(c.saves, "save")}, ${plural(c.states, "state")}`;
 
@@ -706,8 +728,9 @@ function saveChoiceIssue(c) {
     : "Not synced: there is no record of which save RomM's snapshot holds. Keep one to sync again.";
   const rows = [...c.saves].sort((x, y) => (y.last_synced ?? "").localeCompare(x.last_synced ?? "")).map((s) => `
       <div class="st-copy">
-        <div class="copy">${copyLine({ ...s, device: s.device ? `${s.file_name} · ${s.device}` : s.file_name }, s.file_name === c.snapshot_save && "In snapshot",
-          s.last_synced ? `Synced ${shortStamp(s.last_synced)} <span class="dim">(${ago(s.last_synced)})</span>` : "Never synced")}</div>
+        <div class="copy">${copyLine({ ...s, device: s.device ? `${s.file_name} · ${s.device}` : s.file_name }, false,
+          (s.last_synced ? `Synced ${shortStamp(s.last_synced)} <span class="dim">(${ago(s.last_synced)})</span>` : "Never synced")
+            + (s.file_name === c.snapshot_save ? ` <span class="in-snapshot" aria-label="In snapshot" ${tip("In snapshot")}>${STACK}</span>` : ""))}</div>
         <div class="st-actions"><button class="pill use" data-keep-save="${esc(s.path)}" data-rom="${c.rom_id}" ${blockedBy(reason)}>Keep this save</button></div>
       </div>`).join("");
   const keepAll = c.snapshot_save ? `<button class="pill" data-keep-save="" data-rom="${c.rom_id}">Keep all</button>` : "";
@@ -736,7 +759,7 @@ function openGroup(key) {
     section("RomM files not downloaded", g.blocked.map((f) => blockedIssue(g.game, f))) +
     section("Snapshot conflict", g.snapshots.map(snapshotIssue)) +
     section("Several save files", g.saves.map(saveChoiceIssue)) +
-    section("Library Conflicts (same file in the platform folder and a core folder; only the newest copy syncs)", g.library.map(libraryIssue)) +
+    section(g.library.every((d) => d.cross) ? "Library Conflicts" : "Library Conflicts (same file in the platform folder and a core folder; only the newest copy syncs)", g.library.map(libraryIssue)) +
     section("No Conflict", (g.game?.files ?? [])
       .filter((f) => !isOpen(f) && f.status !== "blocked" && ![...g.syncthing, ...g.library].some((c) => c.file_name === f.file_name))
       .map((f) => `<div class="issue">${fileHead(f)}${statusRow(g.game, f)}</div>`)), "wide");
@@ -751,10 +774,7 @@ function openGroup(key) {
       null, () => openGroup(key));
     if (bulk) return;
     const dup = e.target.closest("[data-keep-dup]");
-    if (dup && !dup.disabled) {
-      return confirmAction("You are choosing <strong>Keep this copy</strong>. The other copies of this file will be moved to the backup folder.",
-        () => post("/api/library-duplicates/resolve", { keep: dup.dataset.keepDup }, `Kept ${dup.dataset.keepDup.split("/").slice(-2).join("/")}.`, () => openGroup(key)));
-    }
+    if (dup && !dup.disabled) return keepDuplicate(dup.dataset.keepDup, () => openGroup(key));
     const saveButton = e.target.closest("[data-keep-save]");
     if (saveButton && !saveButton.disabled) {
       const keep = saveButton.dataset.keepSave || null;
@@ -835,9 +855,19 @@ async function openHistory(romId) {
       ${own.length || open ? `<div class="card-foot">${own.length ? `<details class="file-history"><summary>${plural(own.length, "sync event")}</summary>
         <ul class="history">${own.map(eventRow).join("")}</ul></details>` : ""}${open}</div>` : ""}</div>`;
   };
-  modal(`${gameHead(game, "")}<div class="issues">${game.files.map(card).join("")}</div>`);
+  const local = game.files.filter((f) => f.local && f.status !== "blocked").length;
+  const romm = game.files.filter((f) => f.romm);
+  // a snapshot's history holds its files, so they can't be deleted and re-uploaded
+  const replace = local && romm.length && !romm.some((f) => f.romm.snapshot_id)
+    ? `<button class="keep replace-romm" data-replace ${blockedBy(state.push_only && PUSH_ONLY_REASON)}>Replace RomM's copies</button>` : "";
+  modal(`${gameHead(game, "")}<div class="issues">${game.files.map(card).join("")}</div>${replace}`);
   $(".scrim").onclick = (e) => {
     if (e.target.classList.contains("scrim") || e.target.classList.contains("close")) return closeModal();
+    if (e.target.closest("[data-replace]:not(:disabled)")) {
+      const lost = romm.filter((f) => !onDisk(game, f)).length;
+      return confirmAction(`Replace RomM's copies of <strong>${esc(game.name)}</strong> with the sync folder's? ${plural(romm.length, "RomM file")} will be backed up and deleted, then ${plural(local, "file")} uploaded.${lost ? ` <strong>${plural(lost, "file")} only in RomM won't come back.</strong>` : ""}`,
+        () => post(`/api/games/${romId}/replace-romm`, undefined, "", () => openHistory(romId)));
+    }
     const group = e.target.closest("[data-group]");
     if (group) openGroup(group.dataset.group);
   };
@@ -1084,13 +1114,13 @@ sheetLayout.addEventListener("change", () => setActionBar(lastAction));
 for (const type of ["touchmove", "wheel"]) {
   document.addEventListener(type, (e) => {
     if ((e.type === "wheel" && !sheetLayout.matches) || e.touches?.length > 1) return;  // two fingers are a pinch-zoom, never a page drag
-    const card = e.target.closest?.(".modal");
-    if (card) {  // a swipe is let through only when a box under it (the card, a step pane, a core sheet) can scroll; otherwise it would drag the page behind
+    const card = e.target.closest?.(".modal, .menu-panel");
+    if (card) {  // a swipe is let through only when a box under it (the card, a sheet, a step pane) can scroll; otherwise it would drag the page behind
       const scrolls = (el) => el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY);
       let el = e.target;
       while (el !== card && !scrolls(el)) el = el.parentElement;
       if (!scrolls(el)) e.preventDefault();
-    } else if (($("#modal-root").firstChild || document.body.classList.contains("menu-open")) && !e.target.closest("#menu-panel")) e.preventDefault();
+    } else if ($("#modal-root").firstChild || document.body.classList.contains("menu-open")) e.preventDefault();
   }, { passive: false });
 }
 document.addEventListener("click", (e) => {
@@ -1132,9 +1162,11 @@ document.addEventListener("click", (e) => {
   const notice = e.target.closest("[data-dismiss-notice]");
   if (notice) return post(`/api/feature-notices/${notice.dataset.dismissNotice}/dismiss`, {}, "Notice dismissed", () => {});
   const warning = e.target.closest("[data-dismiss-warning]");
-  if (warning) return post(`/api/warnings/${warning.dataset.dismissWarning}/dismiss`, {}, "Warning dismissed", () => {});
+  if (warning) return post(`/api/warnings/${encodeURIComponent(warning.dataset.dismissWarning)}/dismiss`, {}, "Warning dismissed", () => {});
   const fixButton = e.target.closest("[data-fix-kind]");
   if (fixButton) return openLayoutFix(state.library_structure.find((n) => n.kind === fixButton.dataset.fixKind && n.platform === fixButton.dataset.fixPlatform));
+  const consolidateButton = e.target.closest("[data-consolidate]");
+  if (consolidateButton) return openConsolidate(state.library_structure.find((n) => n.slug === consolidateButton.dataset.consolidate));
   const fold = e.target.closest("[data-fold]");
   if (fold) {
     const open = !fold.classList.contains("open");
@@ -1146,6 +1178,7 @@ document.addEventListener("click", (e) => {
     } while (open && trees.length < treesOf().length);
     return;
   }
+  if (e.target.closest("summary .help")) return e.preventDefault();  // reading the tip must not fold the section
   const hist = e.target.closest("[data-hist]");
   const group = e.target.closest("[data-group]");
   const row = e.target.closest(".file-row.conflict");
@@ -1875,6 +1908,88 @@ async function openOnboarding() {
   }
 }
 
+// --- Folders feeding one RomM platform: merge them into the picked one, previewed first ---
+const merge = { slug: "", folders: [], keep: "", preview: null, busy: false, error: "", access: {} };
+const MERGE_TAGS = { replace: ["warn", "Replaces"], discard: ["info", "Older"] };
+
+const mergeReady = () => merge.preview?.files.length && !merge.busy
+  && merge.preview.devices.every((d) => merge.access[d.id].url && (merge.access[d.id].api_key || d.saved_key));
+
+// Shares on a folder being emptied: removed, then added back on the kept one, which takes each device's own Syncthing.
+function shareMoveSteps() {
+  const { shares, devices } = merge.preview;
+  return `<ol class="steps"><li>Remove these shares</li><li>Move files into /${esc(merge.keep)}</li><li>Share /${esc(merge.keep)} again</li></ol>
+    ${shares.map((s) => `<div class="share-row"><strong>${esc(s.label)}</strong><span class="dim">/${esc(s.from)} · ${esc(s.devices.join(", ") || "server only")}</span><span class="tag warn">Remove</span></div>`).join("")}
+    ${devices.map((d) => `<div class="setup-grid dev-creds">
+      <label>${esc(d.name)} Syncthing URL<input data-merge-cred="url" data-for="${d.id}" value="${esc(merge.access[d.id].url)}" placeholder="http://192.168.1.20:8384" /></label>
+      <label>API key<input type="password" data-merge-cred="api_key" data-for="${d.id}" value="${esc(merge.access[d.id].api_key)}" placeholder="${d.saved_key ? "Saved" : ""}" /></label></div>`).join("")}`;
+}
+
+const fixHead = (title, what) => `<div class="modal-head plain"><h3>${title}</h3><button class="pill close">Close</button></div>
+  <p class="fix-what">${what}</p>`;
+// One file of a bulk move; the overview line above its list says where it goes
+const moveRow = (path, notes, action) => `<div class="file-row move">
+  <span class="fname"><span>${esc(path.split("/").pop())}</span>${notes.length ? `<small>${esc(notes.join(" · "))}</small>` : ""}</span>${action}</div>`;
+const moveSection = (overview, rows) => `<section class="issue-section"><div class="sub-head">${overview}</div><div class="move-list">${rows.join("")}</div></section>`;
+const folderOf = (path) => path.slice(0, path.lastIndexOf("/") + 1);
+
+function renderConsolidate() {
+  const { preview } = merge;
+  const files = preview?.files ?? [];
+  const rows = files.map((f) => moveRow(f.source, [folderOf(f.source)],
+    MERGE_TAGS[f.action] ? `<span class="tag ${MERGE_TAGS[f.action][0]}">${MERGE_TAGS[f.action][1]}</span>` : ""));
+  const problems = preview ? [preview.blocked, ...preview.warnings].filter(Boolean) : [];
+  modal(`<div class="setup layout-fix consolidate">${fixHead("Consolidate platform folders", preview ? `Newest file wins. Others are backed up for ${preview.backup_days} days.` : "")}
+    <label class="dim">Folder to keep <select data-merge-keep>${merge.folders.map((f) => `<option ${f === merge.keep ? "selected" : ""}>${esc(f)}</option>`).join("")}</select></label>
+    ${preview?.shares.length ? shareMoveSteps() : ""}
+    ${problems.map((p) => `<p class="hazard">${esc(p)}</p>`).join("")}
+    ${!preview ? `<p class="dim">Building the preview…</p>` : files.length ? moveSection(`All files will move into ${esc(merge.keep)}`, rows) : ""}
+    ${merge.error ? `<p class="hazard">${esc(merge.error)}</p>` : ""}
+    <button class="keep apply" data-merge-apply ${mergeReady() ? "" : "disabled"}>${merge.busy ? "Consolidating…" : `Consolidate ${plural(files.length, "file")}`}</button></div>`, "wide");
+}
+
+async function previewConsolidate() {
+  merge.preview = null; merge.error = ""; renderConsolidate();
+  try {
+    merge.preview = await call("/api/library-structure/consolidate/preview", { slug: merge.slug, keep: merge.keep });
+    merge.access = Object.fromEntries(merge.preview.devices.map((d) => [d.id, { url: d.url, api_key: "" }]));
+  } catch (error) { merge.error = error.message; }
+  if ($(".consolidate")) renderConsolidate();
+}
+
+async function applyConsolidate() {
+  merge.busy = true; renderConsolidate();
+  let reply;
+  try { reply = await call("/api/library-structure/consolidate", { slug: merge.slug, keep: merge.keep, devices: merge.access }); } catch (error) { merge.error = error.message; } finally { merge.busy = false; }
+  if (!reply) return renderConsolidate();
+  closeModal();
+  toast(reply.message);
+}
+
+function openConsolidate(note) {
+  const folders = note.folders.includes(note.slug) ? [note.slug] : note.folders;
+  Object.assign(merge, { slug: note.slug, folders, keep: folders[0], preview: null, busy: false, error: "" });
+  const root = $("#modal-root");
+  root.onclick = (e) => {
+    if (!$(".consolidate")) return;
+    if (e.target.classList.contains("scrim") || e.target.classList.contains("close")) { root.onclick = root.onchange = root.oninput = null; return closeModal(); }
+    if (e.target.closest("[data-merge-apply]")) {
+      confirmAction(`Move everything into /${esc(merge.keep)}?`, applyConsolidate);
+    }
+  };
+  root.oninput = (e) => {  // a re-render here would drop the caret
+    if (!$(".consolidate") || !e.target.dataset.mergeCred) return;
+    merge.access[e.target.dataset.for][e.target.dataset.mergeCred] = e.target.value.trim();
+    $("[data-merge-apply]").disabled = !mergeReady();
+  };
+  root.onchange = (e) => {
+    if (!$(".consolidate") || !e.target.matches("[data-merge-keep]")) return;
+    merge.keep = e.target.value;
+    previewConsolidate();
+  };
+  previewConsolidate();
+}
+
 // --- Library structure fix: move a mixed platform's files to one layout, previewed first ---
 // A file blocked by its twin in the platform or core folder is settled on its Needs You card, not here
 const twinOf = (source) => state.duplicates.find((d) => d.copies.some((c) => c.path.endsWith(`/${fix.note.platform}/${source}`)));
@@ -1902,19 +2017,31 @@ function renderLayoutFix() {
   const picker = fix.layout === "core" ? `<label class="dim" ${saves ? "" : tip("Used for any state file whose core couldn't be read", false)}>${saves ? "Core Destination" : "Fallback Core Destination"}
       <select data-fix-core>${note.cores.map((c) => `<option ${c === fix.core ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label>` : "";
   const what = `Resolve mixed ${note.kind}s by picking an organization scheme. During the migration, files will be backed up, moved and then re-synced to RomM and the sync database.${saves ? "" : " The core a save state belongs to will be read from the file."}`;
-  const moving = fix.moves?.filter((m) => m.target) ?? [];
-  const rows = (fix.moves ?? []).map((m) => `<div class="maprow"><div class="l"><span>${esc(m.source)}</span></div><span class="arrow">${m.target ? "→" : ""}</span>
-      <div class="r">${m.target ? `<span>${esc(m.target)}</span>` : ""}${m.why ? `<span class="tag ${m.target ? "info" : "warn"}">${esc(m.target ? m.why : `Stays: ${m.why}`)}</span>` : ""}${!m.target && twinOf(m.source) ? `<button class="pill" data-fix-twin="${esc(m.source)}">Choose which to keep</button>` : ""}<button class="pill" data-fix-delete="${esc(m.source)}">Delete</button></div></div>`).join("");
+  const moves = fix.moves ?? [];
+  const moving = moves.filter((m) => m.target);
+  // files held back by a twin are settled by keeping one of the copies, right here
+  const twins = new Map(moves.filter((m) => !m.target && twinOf(m.source)).map((m) => [twinOf(m.source), m.why]));
+  const deleteButton = (cls, m) => `<button class="${cls}" data-fix-delete="${esc(m.source)}">Delete</button>`;
+  const card = (m) => `<div class="issue"><div class="issue-head"><span class="kind">${note.kind}</span><span class="fname">${esc(m.source)}</span></div>
+      ${m.why ? `<div class="why soft">${esc(`Stays: ${m.why}`)}</div>` : ""}
+      ${deleteButton("keep danger", m)}</div>`;
+  const held = [...[...twins].map(([duplicate, why]) => libraryIssue(duplicate, `Stays: ${why}`)),
+    ...moves.filter((m) => !m.target && !twinOf(m.source)).map(card)];
+  const destinations = [...Map.groupBy(moving, (m) => `${note.platform}/${folderOf(m.target)}`.slice(0, -1))];
+  const overview = (folder, count) => `${destinations.length === 1 && count === moves.length ? `All ${note.kind}s` : plural(count, note.kind)} will move into ${esc(folder)}`;
+  const sections = (held.length ? `<section class="issue-section"><div class="sub-head">Needs a decision</div><div class="issues">${held.join("")}</div></section>` : "")
+    + destinations.map(([folder, group]) => moveSection(overview(folder, group.length), group.map((m) => {
+      const from = folderOf(m.source) && `${note.platform}/${folderOf(m.source)}`;
+      return moveRow(m.source, [from, m.why].filter(Boolean), deleteButton("pill", m));
+    }))).join("");
   const key = `fix:${note.kind}/${note.platform}/`;
   const folderView = fix.contents.length ? tree("folder-view", key, false, `<summary><span class="chev">▶</span>Folder View<span class="n">/${esc(note.platform)}</span></summary>`, () => folderListing(fix.contents, key)) : "";
-  modal(`<div class="setup layout-fix"><div class="modal-head" style="grid-template-columns:1fr auto"><div><h3>Fix /${esc(note.platform)} ${note.kind}s</h3>
-      <div class="meta">${what}</div></div>
-      <button class="pill close">Close</button></div>
+  modal(`<div class="setup layout-fix">${fixHead(`Fix /${esc(note.platform)} ${note.kind}s`, what)}
     ${seg}${picker}
-    <div class="fix-moves">${fix.moves ? rows || `<p class="dim">Nothing to move.</p>` : `<p class="dim">Building the preview…</p>`}</div>
+    ${fix.moves ? sections || `<p class="dim">Nothing to move.</p>` : `<p class="dim">Building the preview…</p>`}
     ${folderView}
     ${fix.error ? `<p class="hazard">${esc(fix.error)}</p>` : ""}
-    <div class="step-actions"><button class="pill use" data-fix-apply ${moving.length && !fix.busy ? "" : "disabled"}>${fix.busy ? "Moving…" : `Move ${plural(moving.length, "file")}`}</button></div></div>`, "wide");
+    ${moving.length ? `<button class="keep apply" data-fix-apply ${fix.busy ? "disabled" : ""}>${fix.busy ? "Moving…" : `Move ${plural(moving.length, "file")}`}</button>` : ""}</div>`, "wide");
 }
 
 const fixBody = () => ({ kind: fix.note.kind, platform: fix.note.platform, layout: fix.layout, core_folder: fix.layout === "core" ? fix.core : "" });
@@ -1932,12 +2059,8 @@ function openLayoutFix(note) {
     if (!$(".layout-fix")) return;
     const t = e.target;
     if (t.classList.contains("scrim") || t.classList.contains("close")) { root.onclick = root.onchange = null; return closeModal(); }
-    const twin = t.closest("[data-fix-twin]");
-    if (twin) {
-      const duplicate = twinOf(twin.dataset.fixTwin);
-      root.onclick = root.onchange = null;
-      return openGroup(needsGroups().find((g) => g.library.includes(duplicate)).key);
-    }
+    const dup = t.closest("[data-keep-dup]");
+    if (dup && !dup.disabled) return keepDuplicate(dup.dataset.keepDup, previewLayoutFix);
     const doomed = t.closest("[data-fix-delete]")?.dataset.fixDelete;
     if (doomed) return confirmAction(`Delete <strong>${esc(doomed)}</strong>? It will be removed from every synced device, along with its RomM copy, if it has its own. A backup is kept.`, async () => {
       let reply;

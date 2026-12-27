@@ -57,6 +57,17 @@ class LayoutDeleteRequest(LayoutFixRequest):
     source: str = Field(description="File to delete, as /api/library-structure/preview lists it in moves[].source")
 
 
+class DeviceAccess(BaseModel):
+    url: str = Field("", description="The device's own Syncthing")
+    api_key: str = Field("", description="Blank: the key saved for this device and URL")
+
+
+class ConsolidateRequest(BaseModel):
+    slug: str = Field(description="library_structure[].slug in /api/state")
+    keep: str = Field(description="Platform folder to keep, one of that note's folders; the others are merged into it")
+    devices: dict[str, DeviceAccess] = Field({}, description="Device id -> access, for every device on a share the merge has to move")
+
+
 class SyncthingKeepCurrentRequest(BaseModel):
     paths: list[str] = Field(description="Full paths of the .sync-conflict copies to back up and remove")
 # endregion

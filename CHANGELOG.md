@@ -1,5 +1,27 @@
 # Changelog
 
+## [3.2.0] - 2026-12-26
+Fixes arcade matching on RomM 5.5 and duplicates that kept coming back. No migration needed.
+
+### Added
+- **Replace RomM's copies** (game history) backs up RomM's saves and states and replaces them with the sync folder's. Not offered for games on snapshots.
+- **Consolidate** merges two folders that feed one RomM platform (`megadrive` into `genesis`), Syncthing shares included. See [SYNC_STRATEGY.md](docs/SYNC_STRATEGY.md#two-folders-for-one-platform).
+
+### Changed
+- **RomM 5.5 arcade platforms:** `mame`, `fbneo` and `fba` are now separate, and `cps1`-`cps3` fold into `arcade`. Games in those folders may change platform.
+- **`platform_mapping.yaml` is built in.** Your file only needs your own additions; old full copies keep working.
+- **Library fix popups** are rebuilt for phones, and Library Structure folds away.
+- **Tablets** get the same background blur as desktop.
+
+### Fixed
+- **Removed duplicates and unmatched files** are now removed from RomM too, so they stay gone.
+- Arcade folders match again on RomM 5.5, and `ROMM_API_LIMIT` is automatically capped to 1000, matching RomM 5.5.
+- The overview names the right device and shows one sync time for files in sync.
+- On phones, the page no longer scrolls behind the Maintenance menu, and it and Tools sit flush with the bottom bar.
+
+### Docs
+- Run romm_sync as the same user as Syncthing; the configuration guide explains why.
+
 ## [3.1.1] - 2026-12-24
 RomM 5.5+ snapshot channels now cope with other devices writing to them, and the sync overview fits a phone screen. No migration needed.
 

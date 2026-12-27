@@ -9,6 +9,7 @@ import requests
 # logging special import
 from loguru import logger
 # internal imports
+from src.library_classes import RetroGameServer
 from src.config import get_config
 from src.store import Store
 from src.conflict_resolution import ConflictResolution
@@ -129,6 +130,7 @@ def run_watch_sync(srv, lcl, engine):
 def main():
     """Main orchestration function."""
     engine = build_engine(get_config())
+    RetroGameServer.log_user_platform_mapping()
     conflicts = ConflictResolution(engine)
     serve_in_thread(engine, conflicts)
     prune_periodically(engine, conflicts, engine.cfg.LOG_DB_RETENTION_DAYS)

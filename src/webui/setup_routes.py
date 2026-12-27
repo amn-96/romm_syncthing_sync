@@ -2,7 +2,6 @@
 
 Credentials come with each request and are never stored; blank fields fall back to SYNCTHING_URL / SYNCTHING_API_KEY."""
 import os
-import uuid
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,10 +15,10 @@ from pydantic import BaseModel
 from ..cores import RETROARCH_FOLDERS
 from ..request_errors import describe_request_error
 from ..two_way_sync import local_name
-from ..syncthing_setup import ESDE_FOLDERS, FOLDER_NAME, PROFILES, RECOMMENDED_LAYOUT, SyncthingSetup, init_library, is_server_only, place_anchors
+from ..syncthing_setup import ESDE_FOLDERS, FOLDER_NAME, PROFILES, RECOMMENDED_LAYOUT, SyncthingSetup, init_library, is_server_only
 from .schemas import errors
 from ..text import plural
-from .views import PUSH_ONLY, WebContext
+from .views import PUSH_ONLY, WebContext, stored_key
 
 
 class Credentials(BaseModel):
@@ -83,15 +82,6 @@ def setup_router(ctx: WebContext) -> APIRouter:
         aliases = {slug.lower() for slug in mapping} | {a.lower() for names in mapping.values() for a in names or []}
         onboarded = {p.lower() for p in ctx.store.kv_get("onboarded_platforms") or []}
         return aliases | onboarded | {row["local_platform"].lower() for row in ctx.store.library() if row["local_platform"]}
-
-    def stored_key(url: str, api_key: str, owner_url: str, owner_key: str) -> str:
-        """The key typed in, else the stored one, but only for the URL it belongs to so a request can't aim it elsewhere."""
-        return api_key or (owner_key if url.rstrip("/") == owner_url.rstrip("/") else "")
-
-    def device_key(device: str, url: str, api_key: str) -> str:
-        """Saved keys never go back to the browser."""
-        saved = (ctx.store.kv_get("device_credentials") or {}).get(device, {})
-        return stored_key(url, api_key, saved.get("url", ""), saved.get("api_key", ""))
 
     def connect(body: Credentials) -> tuple[SyncthingSetup, dict]:
         try:
@@ -181,11 +171,7 @@ def setup_router(ctx: WebContext) -> APIRouter:
         setup, snap = connect(body)
         info = SyncthingSetup.info(snap, local_roots, known_platforms(), ctx.platform_map())
         entered = {"save": body.save_root, "state": body.state_root}
-        anchor_id = ctx.store.kv_get("anchor_id") or uuid.uuid4().hex[:12]
-        ctx.store.kv_set("anchor_id", anchor_id)
-        anchors = place_anchors(local_roots, anchor_id) if ctx.engine.writable else {}
-        located = setup.locate_roots(anchors, [*entered.values(), *(os.getenv(f"{k.upper()}_SYNC_FOLDER", "") for k in anchors),
-                                               *info["root_guess"].values()]) if anchors else {}
+        anchors, located = ctx.locate_sync_roots(setup, [*entered.values(), *info["root_guess"].values()])
         roots, status = {}, {}
         for kind, root in local_roots.items():
             if root:
@@ -205,7 +191,7 @@ def setup_router(ctx: WebContext) -> APIRouter:
     def device_check(body: DeviceCheckRequest) -> dict:
         """Test a device's own Syncthing URL and API key: an authenticated status call, and that it is the device picked."""
         try:
-            my_id = SyncthingSetup(body.url, device_key(body.device, body.url, body.api_key))._call("GET", "/rest/system/status")["myID"]
+            my_id = SyncthingSetup(body.url, ctx.device_key(body.device, body.url, body.api_key))._call("GET", "/rest/system/status")["myID"]
         except ValueError as error:
             raise HTTPException(400, str(error))
         except requests.RequestException as error:
@@ -263,7 +249,7 @@ def setup_router(ctx: WebContext) -> APIRouter:
             logger.debug(change)
         names, problems, notes = {d["deviceID"]: d["name"] for d in snap["devices"]}, [], []
         for a in body.assignments:
-            a.api_key = device_key(a.device, a.url, a.api_key)
+            a.api_key = ctx.device_key(a.device, a.url, a.api_key)
             if a.profile not in PROFILES:
                 continue
             name, profile = names.get(a.device, a.device[:7]), a.device_profile()

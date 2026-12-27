@@ -1,12 +1,13 @@
 """Shared state of the web app, and the read views it builds from the DB the sync loop fills."""
+import os
 import re
 import time
+import uuid
 from datetime import datetime
 from functools import cached_property
 from pathlib import Path
 
 import requests
-import yaml
 from loguru import logger
 
 from ..conflict_resolution import ConflictResolution
@@ -15,17 +16,18 @@ from ..request_errors import describe_request_error
 from ..store import KEY
 from ..snapshots import Plan, snapshot_extras
 from ..sync_orchestrator import SyncOrchestrator
-from ..syncthing_setup import library_structure
+from ..syncthing_setup import SyncthingSetup, library_structure, place_anchors, subdirs
 from ..two_way_sync import file_md5, iso
 
 SYNC_VERSION = (Path(__file__).parent.parent.parent / "VERSION").read_text().strip()
-DEFAULT_MAP = Path(__file__).parent.parent.parent / "platform_mapping.yaml"
 FILESYSTEM_TTL_SECONDS = 5
 PUSH_ONLY = "Push-only mode is on, so the sync folders can't be changed."
 IMAGE = "amn-96/romm_syncthing_sync"  # ghcr.io image, and the GitHub repo its releases are on
 RELEASE_TAG = re.compile(r"\d+\.\d+\.\d+")
+SPLIT_ARCADE_FOLDERS = {"mame", "fbneo", "fba", "cps1", "cps2", "cps3"}  # RomM 5.5 changed which platform these names mean
 # Notices of new features, shown atop Needs You (share-wizard-3.0.0: as a coachmark on Tools) until dismissed, with when each applies. Their text is in app.js.
 FEATURE_NOTICES = {"snapshots-2.7.0": lambda cfg: not cfg.ROMM_SNAPSHOTS_SET, "external-emu-3.1.0": lambda cfg: not cfg.EXTERNAL_EMU_DIR,
+                   "arcade-platforms-3.2.0": lambda cfg: any(name.lower() in SPLIT_ARCADE_FOLDERS for root in cfg.sync_dirs for name in subdirs(root)),
                    "share-wizard-3.0.0": lambda cfg: True}
 DISMISSIBLE_WARNINGS = {"unauthenticated", "periodic_deprecated"}  # a warning not listed here stays until its cause is fixed
 
@@ -52,6 +54,11 @@ def listed(file_name: str) -> bool:
     return not file_name.lower().endswith(".png")
 
 
+def stored_key(url: str, api_key: str, owner_url: str, owner_key: str) -> str:
+    """The key typed in, else the stored one, but only for the URL it belongs to so a request can't aim it elsewhere."""
+    return api_key or (owner_key if url.rstrip("/") == owner_url.rstrip("/") else "")
+
+
 class WebContext:
     def __init__(self, engine, conflicts: ConflictResolution):
         self.engine, self.conflicts = engine, conflicts
@@ -70,8 +77,21 @@ class WebContext:
 
     @staticmethod
     def platform_map() -> dict:
-        """RomM slug -> local folder names: the user's mapping file, or the bundled one when none is set."""
-        return RetroGameServer._load_platform_mapping() or yaml.safe_load(DEFAULT_MAP.read_text()) or {}
+        """RomM slug -> local folder names: the bundled mapping plus the user's file."""
+        return RetroGameServer._load_platform_mapping()
+
+    def device_key(self, device: str, url: str, api_key: str) -> str:
+        """Saved keys never go back to the browser."""
+        saved = (self.store.kv_get("device_credentials") or {}).get(device, {})
+        return stored_key(url, api_key, saved.get("url", ""), saved.get("api_key", ""))
+
+    def locate_sync_roots(self, setup: SyncthingSetup, starts: list[str]) -> tuple[dict[str, str], dict[str, str]]:
+        """(anchor names, {kind: the sync root as Syncthing sees it}), searching from `starts` first. Push-only places no anchors."""
+        anchor_id = self.store.kv_get("anchor_id") or uuid.uuid4().hex[:12]
+        self.store.kv_set("anchor_id", anchor_id)
+        anchors = place_anchors({kind: self.cfg.sync_dir_for(kind) for kind in ("save", "state")}, anchor_id) if self.engine.writable else {}
+        env_paths = [os.getenv(f"{kind.upper()}_SYNC_FOLDER", "") for kind in anchors]
+        return anchors, setup.locate_roots(anchors, [*starts, *env_paths]) if anchors else {}
 
     def sync_configuration(self) -> dict:
         """Environment settings that shape the sync, as shown in the web UI's read-only server info."""
@@ -157,12 +177,20 @@ class WebContext:
         return conflicts
 
     def library_duplicates(self) -> list[dict]:
-        """Files in both a platform folder and one of its core folders, with each copy and the game they belong to."""
+        """Files in both a platform folder and one of its core folders, and files that differ between two folders of one platform
+        (`cross`), with each copy and the game they belong to."""
         rom_ids = {row["local_path"]: row["rom_id"] for row in self.store.library() if row["local_path"]}
-        duplicates = [d for d in LibraryScanner.find_flat_core_duplicates(self.cfg.sync_dirs) if listed(d["file_name"])]
-        return [d | {"rom_id": next((rom_ids[p] for p in d["paths"] if p in rom_ids), None),
-                     "copies": [{"path": p, "folder": Path(p).parent.name, "modified_at": iso(Path(p).stat().st_mtime),
-                                 "size_bytes": Path(p).stat().st_size} for p in d["paths"]]} for d in duplicates]
+        nested = [d | {"rom_id": next((rom_ids[p] for p in d["paths"] if p in rom_ids), None), "cross": False}
+                  for d in LibraryScanner.find_flat_core_duplicates(self.cfg.sync_dirs)]
+        twins = [d | {"paths": paths, "cross": True} for d in self.store.kv_get("held_twins") or []
+                 if len(paths := [p for p in d["paths"] if Path(p).is_file()]) > 1 and len({file_md5(Path(p)) for p in paths}) > 1]
+
+        def folder(path: str, cross: bool) -> str:
+            parent = Path(path).parent
+            return next((parent.relative_to(root).parts[0] for root in self.cfg.sync_dirs if cross and parent.is_relative_to(root)), parent.name)
+
+        return [d | {"copies": [{"path": p, "folder": folder(p, d["cross"]), "modified_at": iso(Path(p).stat().st_mtime),
+                                 "size_bytes": Path(p).stat().st_size} for p in d["paths"]]} for d in nested + twins if listed(d["file_name"])]
 
     def snapshot_conflicts(self) -> list[dict]:
         """Each game whose snapshot channel moved in RomM, with what the sync folder and RomM's current snapshot hold."""
@@ -206,7 +234,7 @@ class WebContext:
             roots = {kind: self.cfg.sync_dir_for(kind) for kind in ("save", "state")}
             cache.update(at=time.monotonic(), syncthing_conflicts=self.syncthing_conflicts(),
                          duplicates=self.library_duplicates(), snapshot_conflicts=self.snapshot_conflicts(),
-                         library_structure=library_structure(roots),
+                         library_structure=library_structure(roots, self.platform_map(), self.store.folder_platforms()),
                          backups={"count": len(backups), "size_bytes": sum(path.stat().st_size for path in backups),
                                   "retention_days": self.cfg.LOG_DB_RETENTION_DAYS})
         return cache

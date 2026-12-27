@@ -103,6 +103,7 @@ class Game:
 
     # Match quality indicators
     is_matched: bool = False  # Whether this game was successfully matched to RomM
+    held: bool = False  # its copies in two platform folders differ; not synced until one is kept
     ambiguous_roms: list = field(default_factory=list)  # RomM rows that all match this name; the game is not synced while set
     match_confidence: float = 1.0  # 0.0-1.0 confidence score for fuzzy matching
 
