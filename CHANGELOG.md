@@ -15,7 +15,7 @@ Fixes arcade matching on RomM 5.5 and duplicates that kept coming back. No migra
 
 ### Fixed
 - **Removed duplicates and unmatched files** are now removed from RomM too, so they stay gone.
-- Arcade folders match again on RomM 5.5, and a `ROMM_API_LIMIT` above 1000 no longer fails.
+- Arcade folders match again on RomM 5.5, and `ROMM_API_LIMIT` is automatically capped to 1000, matching RomM 5.5.
 - The overview names the right device and shows one sync time for files in sync.
 - On phones, the page no longer scrolls behind the Maintenance menu, and it and Tools sit flush with the bottom bar.
 
