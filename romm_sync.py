@@ -9,13 +9,13 @@ import requests
 # logging special import
 from loguru import logger
 # internal imports
-from src.library_classes import RetroGameServer
+from src.library.library_classes import RetroGameServer
 from src.config import get_config
-from src.store import Store
-from src.conflict_resolution import ConflictResolution
-from src.two_way_sync import TwoWaySync
-from src.sync_orchestrator import SyncOrchestrator, WatchdogSyncManager, PeriodicSyncManager, PullManager, FileChangeHandler, prune_periodically
-from src.syncthing import SyncthingResolver
+from src.library.store import Store
+from src.sync.conflict_resolution import ConflictResolution
+from src.sync.two_way_sync import TwoWaySync
+from src.sync.sync_orchestrator import SyncOrchestrator, WatchdogSyncManager, PeriodicSyncManager, PullManager, FileChangeHandler, initial_sync_watchdog, prune_periodically
+from src.syncthing.devices import SyncthingResolver
 from src.webui import serve_in_thread
 
 # Load environment variables early
@@ -44,6 +44,7 @@ def initialize_romm_sync(engine: TwoWaySync | None = None):
         logger.info("Initial sync skipped ('FULL_INITIAL_SYNC' = false).")
         srv, lcl = SyncOrchestrator.build_libraries(app_cfg=app_cfg, unmatched_level="WARNING")
     else:
+        initial_sync_watchdog(app_cfg.watched_dirs)
         logger.info("Performing initial sync.")
         init_state = SyncOrchestrator(local_library=None, romm_server=None, engine=engine)  # full_sync builds both libraries
         init_state.full_sync(force_sync=app_cfg.FULL_INITIAL_SYNC == "force")
@@ -105,10 +106,8 @@ def run_watch_sync(srv, lcl, engine):
 
     # Determine which directories to watch
     app_cfg = get_config()
-    watch_dirs = [*app_cfg.sync_dirs, *filter(None, [app_cfg.EXTERNAL_EMU_DIR])]  # not the staging dir: our own zips must not trigger syncs
-
     # Schedule observer for each directory
-    for watch_dir in watch_dirs:
+    for watch_dir in app_cfg.watched_dirs:
         observer.schedule(event_handler, str(watch_dir), recursive=True)
         logger.info(f"Watching directory: {watch_dir}")
 
@@ -134,6 +133,10 @@ def main():
     conflicts = ConflictResolution(engine)
     serve_in_thread(engine, conflicts)
     prune_periodically(engine, conflicts, engine.cfg.LOG_DB_RETENTION_DAYS)
+    try:
+        engine.user.get_version()  # warns once about an outdated RomM
+    except (requests.RequestException, KeyError) as error:
+        logger.debug(f"Could not read RomM's version: {error}")
     app_cfg, srv, lcl = initialize_romm_sync(engine)
 
     logger.info("Romm_sync starting!")

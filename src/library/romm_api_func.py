@@ -3,6 +3,7 @@ from datetime import datetime
 import os
 from pathlib import Path
 import math
+import re
 import threading
 from typing import Callable, List, Dict, TYPE_CHECKING
 import requests
@@ -12,11 +13,20 @@ from loguru import logger
 API_TIMEOUT = (10, 30)  # connect, read
 TRANSFER_TIMEOUT = (10, 120)  # connect, read: uploads and downloads of save files
 MAX_PAGE_SIZE = 1000  # RomM 5.5 answers 422 to a larger page
+# What RomM's own lookups (/api/roms/by-hash, /api/roms/by-metadata-provider) find a ROM by, and its file name
+ROM_IDS = {"fs_name": str, "crc_hash": str, "md5_hash": str, "sha1_hash": str, "ra_hash": str, "igdb_id": int, "moby_id": int, "ss_id": int,
+           "ra_id": int, "launchbox_id": int, "hasheous_id": int, "tgdb_id": int, "flashpoint_id": str, "hltb_id": int, "steam_id": int, "gog_id": int}
 CHANNELS_PER_REQUEST = 40  # a channel ID is 36 characters, and URLs past ~8 KB are refused
 
 if TYPE_CHECKING:
-    from src.games_class import SaveFile, SaveState
-    from src.syncthing import SyncthingResolver
+    from src.library.games_class import SaveFile, SaveState
+    from src.syncthing.devices import SyncthingResolver
+
+
+def romm_is_outdated(version: str) -> bool:
+    """Older than 5.5. A build without a version number isn't judged."""
+    number = re.match(r"(\d+)\.(\d+)", version)
+    return bool(number) and (int(number[1]), int(number[2])) < (5, 5)
 
 
 def romm_stamp(updated_at: datetime) -> str:
@@ -232,6 +242,7 @@ class RommUser:
         self._states = None
         self.resolver: "SyncthingResolver | None" = None
         self._device_ids: dict[str, str] = {}  # hostname -> RomM device id
+        self._warned_outdated = False
         # What this app itself wrote to RomM, so a poll can tell its own changes from another device's
         self._own_lock = threading.Lock()
         self._own_updates: dict[tuple[str, int], str] = {}  # (kind, id) -> updated_at RomM stamped on our upload
@@ -339,7 +350,11 @@ class RommUser:
     def get_version(self) -> str:
         response = requests.get(f"{self.url}/api/heartbeat", timeout=10, **self._auth_kwargs())
         response.raise_for_status()
-        return response.json()["SYSTEM"]["VERSION"]
+        version = response.json()["SYSTEM"]["VERSION"]
+        if romm_is_outdated(version) and not self._warned_outdated:
+            self._warned_outdated = True
+            logger.warning(f"RomM {version} is older than 5.5. RomM 5.5 or later is recommended.")
+        return version
 
     def download_content(self, kind: str, file_id: int) -> bytes:
         """File bytes of a RomM save or state. kind is "saves" or "states"."""

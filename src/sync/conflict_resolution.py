@@ -7,14 +7,20 @@ from pathlib import Path
 import requests
 from loguru import logger
 
-from .cores import RETROARCH_FOLDERS, core_of, normalize_core
-from .games_class import Game, SaveFile, SaveState
-from .layout_migration import Merge, plan_migration, screenshot
-from .library_classes import LibraryScanner
-from .request_errors import describe_rejection
+from ..shared.cores import RETROARCH_FOLDERS, core_of, normalize_core
+from ..library.games_class import Game, SaveFile, SaveState
+from ..library.layout_migration import Merge, plan_migration
+from ..library.library_tree import screenshot_of
+from ..library.library_classes import LibraryScanner
+from ..library.romm_api_func import romm_stamp
+from ..shared.request_errors import describe_rejection
 from .snapshots import Plan, snapshot_extras
-from .store import KEY
+from ..library.store import KEY
 from .two_way_sync import TwoWaySync, file_md5, iso, local_copy, romm_fields
+
+
+STANDALONE_ONLY_PUSHES = ("This save comes from a standalone emulator and only pushes to RomM, so RomM's copy can't be written back. "
+                          "Keep the sync folder's.")
 
 
 class LayoutUnavailable(Exception):
@@ -55,10 +61,64 @@ class ConflictResolution:
         return local_copy(row["kind"], path, row["platform_id"], row["emulator"] or None,
                                 datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc))
 
+    def standalone_save(self, local_path: str) -> str | None:
+        """Why RomM's copy can't be written over this file, or None."""
+        staging = self.sync.cfg.external_staging_dir
+        return STANDALONE_ONLY_PUSHES if staging and Path(local_path).is_relative_to(staging) else None
+
+    def standalone_game(self, rom_id: int) -> str | None:
+        """Why RomM's snapshot can't be written into this game's files, or None."""
+        return STANDALONE_ONLY_PUSHES if rom_id in self.sync.snapshots.external_rom_ids() else None
+
+    def changed_in_romm(self, rows: list[dict]) -> list[tuple[dict, str | None]]:
+        """Those of these `library` rows whose RomM file is not the one recorded, each with its time in RomM now, or None when it is gone."""
+        in_romm = [row for row in rows if row["romm_file_id"] and not row["romm_snapshot_id"]]  # a snapshot's files never change
+        stamps = {(kind, romm["id"]): romm_stamp(datetime.fromisoformat(romm["updated_at"]))
+                  for kind, rom_id, platform_id in {(row["kind"], row["rom_id"], row["platform_id"]) for row in in_romm}
+                  for romm in getattr(self.sync.user, f"{kind}s").get(rom_id, platform_id)}
+        return [(row, now) for row in in_romm
+                if (now := stamps.get((row["kind"], row["romm_file_id"]))) != romm_stamp(datetime.fromisoformat(row["romm_updated_at"]))]
+
+    def unrecorded_change(self, rows: list[dict]) -> str | None:
+        """Which of these `library` rows' files is not what the last sync recorded, on disk or in RomM, or None."""
+        for row in rows:
+            if row["local_path"] and not (Path(row["local_path"]).is_file() and file_md5(Path(row["local_path"])) == row["local_hash"]):
+                return f"{row['file_name']} changed in the sync folder since the last sync."
+        return next((f"{row['file_name']} changed in RomM since the last sync." for row, _ in self.changed_in_romm(rows)), None)
+
+    def change_before_deleting(self, paths: list[str]) -> str | None:
+        """Which RomM file that deleting these files would remove has changed since it was recorded, or None. Syncs skip a held game and
+        so never update its rows; the change is recorded here, so it stops the user once and not for good."""
+        changed = self.changed_in_romm(self.copies_of(paths))
+        for row, now in changed:
+            if now:
+                self.sync.store.update_library_row(row | {"romm_updated_at": now, "romm_hash": None})
+            elif row["local_path"]:
+                self.sync.store.update_library_row(row | {"romm_file_id": None, "romm_updated_at": None, "romm_hash": None, "romm_size": None})
+            else:
+                self.sync.store.delete_library_row(row)
+        return f"{changed[0][0]['file_name']} changed in RomM since the last sync." if changed else None
+
+    def copies_of(self, paths: list[str]) -> list[dict]:
+        """The `library` rows deleting these files can touch: their own, and RomM files of their name that are paired with none."""
+        names = {Path(path).name for path in paths}
+        return [row for row in self.sync.store.library() if row["local_path"] in paths or (not row["local_path"] and row["file_name"] in names)]
+
+    def newer_snapshot(self, rom_id: int) -> str | None:
+        """Says so when RomM's channel moved on from the snapshot in conflict, which it then records as the one to choose against."""
+        stored = self.sync.store.channel(rom_id)
+        current = next((channel["current_snapshot_id"] for channel in self.sync.user.get_channels([stored["channel_id"]])), None)
+        if current in (None, stored["conflict_id"]):
+            return None
+        self.sync.store.save_channel(**stored | {"conflict_id": current})
+        return "RomM has a newer snapshot of this game."
+
     def resolve(self, row: dict, keep: str) -> None:
         """Settle a `library` row in conflict: "local" uploads the sync-folder copy to RomM, "romm" overwrites the sync-folder copy.
         The losing copy is saved in the backup folder first."""
         rom_id, kind, file_name, emulator = row["rom_id"], row["kind"], row["file_name"], row["emulator"]
+        if keep == "romm" and (reason := self.standalone_save(row["local_path"])):
+            raise RuntimeError(reason)
         local = self._local_file(row)
         with self.sync.logging_failure(f"resolve_{keep}", rom_id=rom_id, kind=kind, file_name=file_name, emulator=emulator):
             if keep == "local":
@@ -86,8 +146,8 @@ class ConflictResolution:
         RomM's snapshot into the sync folder. Files it replaces, and with `delete_extra` the saves and states RomM's snapshot lacks,
         go to the backup folder first."""
         snapshots = self.sync.snapshots
-        if keep == "romm" and rom_id in snapshots.external_rom_ids():
-            raise RuntimeError("This game's saves come from a standalone emulator and only push to RomM, so RomM's snapshot can't be written back. Keep the sync folder's.")
+        if keep == "romm" and (reason := self.standalone_game(rom_id)):
+            raise RuntimeError(reason)
         game, conflict_id = snapshots.conflicts()[rom_id]
         game.romm_files = self.sync.user.get_rom(rom_id)["files"]
         snapshots.begin_run()
@@ -247,6 +307,8 @@ class ConflictResolution:
                 why = "It has an open issue under Needs You."
             elif row and self.sync.store.has_history(row["rom_id"], kind, row["file_name"], emulator):
                 why = f"{move.target.relative_to(platform_dir)} already has sync history from an earlier file."
+            elif kind == "save" and emulator and row and row["romm_file_id"]:  # re-filing replaces RomM's copy
+                why = "It changed in RomM since the last sync." if self.changed_in_romm([row]) else ""
             else:
                 why = ""
             if why:
@@ -255,8 +317,8 @@ class ConflictResolution:
             self._backup(row["rom_id"] if row else 0, move.source.name, move.source.read_bytes())
             move.target.parent.mkdir(exist_ok=True)
             os.replace(move.source, move.target)
-            if kind == "state" and screenshot(move.source).exists() and not screenshot(move.target).exists():
-                os.replace(screenshot(move.source), screenshot(move.target))
+            if kind == "state" and screenshot_of(move.source).exists() and not screenshot_of(move.target).exists():
+                os.replace(screenshot_of(move.source), screenshot_of(move.target))
             moved.append(f"{name} → {move.target.relative_to(platform_dir)}")
             if not row:
                 continue
@@ -343,6 +405,8 @@ class ConflictResolution:
 
     def resolve_library_duplicate(self, keep: Path, others: list[Path]) -> None:
         """Keep one copy of a file that sits in both the platform folder and a core folder; the others are deleted (delete_file)."""
+        if not keep.is_file():
+            raise RuntimeError("The copy to keep is gone, so the others were left alone.")
         for path in others:
             self.delete_file(path)
         logger.info(f"Kept {keep} over {len(others)} duplicate(s) in other folders")
@@ -366,7 +430,7 @@ class ConflictResolution:
                 if (not unpaired["local_path"] and unpaired["romm_file_id"]
                         and (unpaired["local_platform"], unpaired["file_name"], unpaired["emulator"]) == key):
                     self.delete_from_romm(unpaired)
-        for doomed in (path, screenshot(path)):
+        for doomed in (path, screenshot_of(path)):
             if doomed.exists():
                 backup_path = self._backup(row["rom_id"] if row else 0, doomed.name, doomed.read_bytes())
                 doomed.unlink()
@@ -375,7 +439,7 @@ class ConflictResolution:
     def resolve_syncthing_conflict(self, conflict_path: Path, original_path: Path, keep: str) -> None:
         """keep "original" or "conflict" copy; the other one moves to the backup folder. A state's screenshot copy follows the same choice."""
         if screenshot := LibraryScanner.screenshot_conflict(conflict_path, original_path):
-            self.resolve_syncthing_conflict(screenshot, Path(f"{original_path}.png"), keep)
+            self.resolve_syncthing_conflict(screenshot, screenshot_of(original_path), keep)
         if keep == "original":
             backup_path = self._backup(0, conflict_path.name, conflict_path.read_bytes())
             conflict_path.unlink()

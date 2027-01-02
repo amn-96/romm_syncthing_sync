@@ -10,13 +10,14 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ..conflict_resolution import ConflictResolution
+from ..sync.conflict_resolution import ConflictResolution
+from . import llms
 from .action_routes import action_router
 from .read_routes import read_router
 from .romm_proxy import romm_proxy_router
@@ -49,7 +50,7 @@ def create_app(engine, conflicts: ConflictResolution) -> FastAPI:
     async def drop_filesystem_cache_after_actions(request: Request, call_next) -> Response:
         response = await call_next(request)
         if request.method == "POST":
-            ctx.filesystem_cache.clear()
+            ctx.issues.cache.clear()
         response.headers["Link"] = LINK_HEADER
         return response
 
@@ -87,6 +88,13 @@ def create_app(engine, conflicts: ConflictResolution) -> FastAPI:
     def index() -> list[Route]:
         """Every API route with a one-line summary. Full schemas are at /openapi.json."""
         return routes
+
+    guide = llms.render(app.state.api_routes)
+
+    @app.get("/llms.txt", tags=["status"], response_class=PlainTextResponse)
+    def llms_txt() -> str:
+        """How to use this API, written for agents."""
+        return guide
 
     app.mount("/", RevalidatingStaticFiles(directory=STATIC_DIR, html=True))
     return app

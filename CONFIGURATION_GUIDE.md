@@ -30,7 +30,7 @@ This works best with saves and states sorted by platform and a single RomM user.
 
 ## RomM configuration
 
-RomM 5.x is required.
+RomM 5.x is required; 5.5 or later is recommended.
 
 | Variable | Default | Effect |
 |---|---|---|
@@ -108,7 +108,7 @@ Sorting by core **in addition to** content directory puts a core folder inside t
 Recommended: sort **states** by core and keep **saves** flat. States only load in the core that wrote them, and the folder name is sent to RomM as their emulator. Saves work across cores; sorted by core, each folder only reaches devices running that core.
 
 ### Standalone Emulators
-`STANDALONE_EMU_SYNC_FOLDER` (optional): platform folders for emulators with their own save layout. Mount it at `/external_emu`. It is only read, and saves are pushed to RomM. Folder names follow [Platform mapping](#platform-mapping). See [Standalone emulator support](docs/STANDALONE_EMULATOR_SUPPORT.md).
+`STANDALONE_EMU_SYNC_FOLDER` (optional): platform folders for emulators with their own save layout. Mount it at `/external_emu`. It is only read, and saves are pushed to RomM. See [Standalone emulator support](docs/STANDALONE_EMULATOR_SUPPORT.md).
 
 ## Sync mode
 
@@ -124,7 +124,7 @@ Recommended: sort **states** by core and keep **saves** flat. States only load i
 |---|---|---|
 | `WATCHDOG_DELAY_SECONDS` | `60` (`30` in `.env.example`) | `watch` mode. Quiet time after a file change before syncing; each new change restarts it. |
 | `SYNC_INTERVAL_SECONDS` | `1800` | `periodic` mode. Time between full syncs. |
-| `FULL_INITIAL_SYNC` | `true` | Full sync at startup. `force` also applies `FORCE_PUSH_SYNC` to it. |
+| `FULL_INITIAL_SYNC` | `true` | Full sync at startup, once saves have been unchanged for 10 s. `force` also applies `FORCE_PUSH_SYNC` to it. |
 | `FORCE_PUSH_SYNC` | `false` | **Risky.** Pushes changed files even if RomM's copy is newer. |
 | `PULL_INTERVAL_SECONDS` | `1800` | `watch` mode. How often RomM is checked for changes made there. |
 | `FULL_PULL_INTERVAL_HOURS` | `24` | `watch` mode. Full pull even if RomM looks unchanged, e.g. to restore deleted local files. `0` = never. |

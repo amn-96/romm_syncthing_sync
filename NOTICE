@@ -1,6 +1,15 @@
 Third-party data
 
-src/external_emu/data/switch_peanuts_titles.tsv
+src/library/external_emu/data/switch_peanuts_titles.tsv
   Switch title IDs and game names, trimmed from peanuts/games.tsv in Peanuts Native
   (https://github.com/igawa6/peanuts-native), Copyright Peanuts Native contributors,
   licensed GPL-3.0-or-later. Refresh with scripts/refresh_switch_titles.py.
+
+src/library/external_emu/data/ps2_titles.tsv
+  PS2 serials and game names, trimmed from bin/resources/GameIndex.yaml in PCSX2
+  (https://github.com/PCSX2/pcsx2), Copyright PCSX2 contributors,
+  licensed GPL-3.0-or-later.
+
+Third-party software
+
+argosy-sigil (https://github.com/rommapp/argosy-sigil), licensed MPL-2.0. Installed from its release wheels.

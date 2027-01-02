@@ -12,13 +12,14 @@ from loguru import logger
 from pydantic import BaseModel
 
 
-from ..cores import RETROARCH_FOLDERS
-from ..request_errors import describe_request_error
-from ..two_way_sync import local_name
-from ..syncthing_setup import ESDE_FOLDERS, FOLDER_NAME, PROFILES, RECOMMENDED_LAYOUT, SyncthingSetup, init_library, is_server_only
+from ..shared.cores import RETROARCH_FOLDERS
+from ..shared.request_errors import describe_request_error
+from ..sync.two_way_sync import local_name
+from ..syncthing.setup import ESDE_FOLDERS, FOLDER_NAME, PROFILES, RECOMMENDED_LAYOUT, SyncthingSetup, init_library, is_server_only
 from .schemas import errors
-from ..text import plural
-from .views import PUSH_ONLY, WebContext, stored_key
+from ..shared.text import plural
+from ..sync.issues import PUSH_ONLY_FOLDERS
+from .views import WebContext, stored_key
 
 
 class Credentials(BaseModel):
@@ -73,7 +74,7 @@ class PlanRequest(Credentials):
 def setup_router(ctx: WebContext) -> APIRouter:
     router = APIRouter(prefix="/api/syncthing-setup", tags=["syncthing setup"])
     cfg = ctx.cfg
-    local_roots = {kind: cfg.sync_dir_for(kind) for kind in ("save", "state")}
+    local_roots = cfg.sync_roots
 
     def known_platforms() -> set[str]:
         """Folder names that are real platforms: every alias in the platform map plus folders the library already matched to RomM.
@@ -139,7 +140,7 @@ def setup_router(ctx: WebContext) -> APIRouter:
     def init(body: InitLibraryRequest) -> dict:
         """Create the chosen platform folders under the saves and states roots, so the Syncthing setup has folders to share."""
         if not ctx.engine.writable:
-            raise HTTPException(409, PUSH_ONLY)
+            raise HTTPException(409, PUSH_ONLY_FOLDERS)
         if not body.platforms:
             raise HTTPException(400, "Pick at least one platform.")
         if not all(FOLDER_NAME.match(p) for p in body.platforms):
@@ -179,7 +180,7 @@ def setup_router(ctx: WebContext) -> APIRouter:
                 status[kind] = "found" if kind in located else "unverified" if roots[kind] else "missing"
         logger.info(f"Syncthing setup: roots {roots} ({status})")
         info |= {"root_guess": roots, "root_status": status, "anchors": anchors}
-        saved = ctx.store.kv_get("device_credentials") or {}
+        saved = ctx.saved_devices()
         for device in info["devices"]:
             device["current"] = SyncthingSetup.guess(snap, info["root_guess"], device["id"])
             device["saved_url"] = saved.get(device["id"], {}).get("url", "")
@@ -191,7 +192,7 @@ def setup_router(ctx: WebContext) -> APIRouter:
     def device_check(body: DeviceCheckRequest) -> dict:
         """Test a device's own Syncthing URL and API key: an authenticated status call, and that it is the device picked."""
         try:
-            my_id = SyncthingSetup(body.url, ctx.device_key(body.device, body.url, body.api_key))._call("GET", "/rest/system/status")["myID"]
+            my_id = SyncthingSetup(body.url, ctx.device_key(body.device, body.url, body.api_key)).my_id()
         except ValueError as error:
             raise HTTPException(400, str(error))
         except requests.RequestException as error:
@@ -208,7 +209,7 @@ def setup_router(ctx: WebContext) -> APIRouter:
     @router.post("/device-credentials")
     def device_credentials(body: DeviceCheckRequest) -> dict:
         """Remember a device's Syncthing URL and API key for later setups, or forget them when the key is blank."""
-        saved = ctx.store.kv_get("device_credentials") or {}
+        saved = ctx.saved_devices()
         if body.api_key:
             saved[body.device] = {"url": body.url, "api_key": body.api_key}
         else:
@@ -236,7 +237,7 @@ def setup_router(ctx: WebContext) -> APIRouter:
             raise HTTPException(400, "Pick at least one device.")
         setup, snap, units, _, conflicts = planned(body)
         if any(u.create for u in units) and not ctx.engine.writable:
-            raise HTTPException(409, PUSH_ONLY)
+            raise HTTPException(409, PUSH_ONLY_FOLDERS)
         removals = [c for c in conflicts if f"{c['device']}/{c['folder_id']}" in body.remove]  # only real conflicts can be removed
         try:
             done = setup.apply(units, snap["my_id"], local_roots, cfg.SYNCTHING_SYNC_FOLDER_GROUP) + setup.remove(removals)

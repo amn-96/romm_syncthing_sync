@@ -8,10 +8,10 @@ Folder consolidation (platform folders that feed one RomM platform) is the excep
 from dataclasses import dataclass
 from pathlib import Path
 
-from .cores import normalize_core
+from ..shared.cores import normalize_core
 from .library_classes import LibraryScanner
 from .state_cores import fits, state_core
-from .syncthing_setup import sorted_cores, sync_files
+from .library_tree import screenshot_of, sorted_cores, sync_files
 
 LAYOUTS = {"save": ("content", "core"), "state": ("core",)}
 
@@ -21,10 +21,6 @@ class Move:
     source: Path
     target: Path | None  # None: stays, see why
     why: str  # the detected core, or why the file stays; empty when it goes to the picked folder
-
-
-def screenshot(state: Path) -> Path:
-    return Path(f"{state}.png")
 
 
 def conflicted(folder: Path) -> set[str]:
@@ -79,8 +75,8 @@ def plan_consolidation(roots: list[Path], keep: str, others: list[str]) -> list[
                 else:
                     action = "discard"
                 add(source, target, action)
-                if (shot := screenshot(source)).is_file():
-                    shot_target = screenshot(target)
+                if (shot := screenshot_of(source)).is_file():
+                    shot_target = screenshot_of(target)
                     add(shot, shot_target, "discard" if action == "discard" else "replace" if occupant(shot_target) else "move")
     return merges
 

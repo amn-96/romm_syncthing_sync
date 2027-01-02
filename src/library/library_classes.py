@@ -10,13 +10,14 @@ from datetime import datetime
 import yaml
 
 # program imports
-from .games_class import Game
-from .content_hash import file_md5
-from .cores import add_user_cores, core_of, normalize_core, warn_unknown_folder
-from .romm_api_func import RommUser
-from .config import IGNORED_EXTENSIONS, METADATA_FILE_FILTERS, get_config
+from .games_class import Game, SaveFile, SaveState
+from ..shared.content_hash import file_md5
+from ..shared.cores import MINUI_TAGS, add_user_cores, core_of, normalize_core, warn_unknown_folder
+from .romm_api_func import ROM_IDS, RommUser
+from ..config import IGNORED_EXTENSIONS, METADATA_FILE_FILTERS, get_config
+from .library_tree import SYNC_CONFLICT_PATTERN
 
-BUNDLED_PLATFORM_MAP = Path(__file__).parent.parent / "platform_mapping.yaml"
+BUNDLED_PLATFORM_MAP = Path(__file__).parent.parent.parent / "platform_mapping.yaml"
 
 
 class RetroGameServer:
@@ -128,16 +129,14 @@ class RetroGameServer:
         """Factory method to instantiate a RetroGameServerClass with romm library info.
         `local_platforms` (platform folder names) limits the read to the RomM platforms those folders map to."""
         # define the keys of the json response we want early
-        library_columns = {
+        library_columns = ROM_IDS | {
             'id': int,
             'name': str,
             'platform_slug': str,
             'platform_id': int,
-            'fs_name': str,
+            'title_id': str,
             'fs_size_bytes': int,
-            'sha1_hash': str,
             'platform_display_name': str,
-            'igdb_id': int,
             'path_cover_small': str
         }
         file_columns = ("id", "file_name", "category", "sha1_hash", "missing_from_fs")  # a ROM's file keys its snapshot channel
@@ -149,7 +148,8 @@ class RetroGameServer:
 
         server = cls(library=[], platform_map=cls._load_platform_mapping())
         platform_ids = server._platform_ids(romm_user, local_platforms, unmatched_level) if local_platforms else None
-        server.library = romm_user.get_full_library(on_page, platform_ids=platform_ids, trim=trim)['items']
+        roms = romm_user.get_full_library(on_page, platform_ids=platform_ids, trim=trim)['items']
+        server.library = [rom for rom in roms if not rom["fs_name"].startswith("._")]  # macOS metadata files RomM scanned as games
         return server
 
     def _platform_ids(self, romm_user: RommUser, local_platforms: Iterable[str], unmatched_level: str) -> list[int] | None:
@@ -200,10 +200,11 @@ class RetroGameServer:
 class LocalLibrary:
     """Catalog of games from local sync folder, matched to RetroGameServer library."""
 
-    def __init__(self, sync_folders: List[Path]):
-        self.sync_folders: List[Path] = sync_folders
+    def __init__(self, scan_folders: List[Path]):
+        self.scan_folders: List[Path] = scan_folders
         self.games: Dict[tuple[str, str], Game] = {}  # keyed by (platform folder name, game name)
         self.held: list[dict] = []  # files that hold their game back, see hold_twins
+        self.held_saves: list[dict] = []  # standalone emulator saves that couldn't be built, see StandaloneEmu.hold
 
     def hold_twins(self) -> None:
         """Hold each game with a file that sits in two platform folders with different contents. Both copies pair with one
@@ -238,7 +239,7 @@ class LocalLibrary:
         game.local_save_files = []
         game.local_state_files = {}
 
-        for sync_dir in self.sync_folders:
+        for sync_dir in self.scan_folders:
             try:
                 platform_dir = sync_dir / game.platform
 
@@ -255,15 +256,14 @@ class LocalLibrary:
             except Exception as e:
                 logger.exception(f"Could not rescan {game.name} in {sync_dir}: {e}")
 
-    def build_local_library(self, only: List[Path] | None = None):
+    def build_local_library(self):
         """Scan local (syncthing or otherwise) folder and build local game catalog. Public class method.
         Aggregates all save files and state files for each game into a single Game object that is then matched to a romm server-side entry. 
         Game name is derived from base filename. Assumes that ROM's in ROMM are the same as that of the savefiles in the local library.
-        `only` scans just those folders, for one added after the first build.
         """
 
         # Iterate through platform directories within each sync_folder
-        for sync_dir in only or self.sync_folders:
+        for sync_dir in self.scan_folders:
             for platform_dir in sync_dir.iterdir():
                 if not platform_dir.is_dir() or platform_dir.name.startswith("."):  # Syncthing's .stversions, .stfolder
                     continue
@@ -290,10 +290,23 @@ class LocalLibrary:
 
                     logger.debug(f"  Added {game_name} to library")
 
+    def add_emulator_save(self, save: SaveFile | SaveState, rom: dict | None, unmatched_level: str = "DEBUG") -> Game:
+        """Put a staged emulator save on the game of its ROM, which the emulator picked, so no name matching. A game whose name
+        matches several ROMs stays held."""
+        platform_dir = save.path.parent.parent
+        name = LibraryScanner._parse_game_file(save.path)[0]
+        game = self.games.setdefault((platform_dir.name, name), Game(name=name, path=platform_dir, platform=platform_dir.name))
+        if rom and not game.ambiguous_roms:
+            game.set_romm_data(rom)
+        elif not rom:
+            logger.log(unmatched_level, f"Could not match {name} with platform '{game.platform}' to ROMM server.")
+        game.add_save(save)
+        return game
+
     # region Utility Functions
     def platform_folders(self) -> set[str]:
         """Names of every platform folder in the sync folders, including ones with no games yet."""
-        return {d.name for sync_dir in self.sync_folders if sync_dir.is_dir() for d in sync_dir.iterdir()
+        return {d.name for sync_dir in self.scan_folders if sync_dir.is_dir() for d in sync_dir.iterdir()
                 if d.is_dir() and not d.name.startswith(".") and not any(f in d.name for f in METADATA_FILE_FILTERS)}
 
     def get_game(self, platform: str, game_name: str) -> Optional[Game]:
@@ -320,7 +333,7 @@ class LocalLibrary:
             logger.debug(f"With local saves: {with_saves}")
             logger.debug(f"Unmatched: {total - matched}.")
         else:
-            logger.warning(f"No saves or states were found in {", ".join([str(sf) for sf in self.sync_folders])}.")
+            logger.warning(f"No saves or states were found in {", ".join([str(sf) for sf in self.scan_folders])}.")
     # endregion
 
     # region File Watcher / Sync Functions
@@ -379,7 +392,7 @@ class LocalLibrary:
             List of affected Game objects (deduplicated) ready for sync operations
         """
         # Only platform/ and platform/<core>/ hold saves, matching what build_local_library scans
-        scanned_paths = [p for p in event_paths if LibraryScanner._platform_dir(p).parent in self.sync_folders]
+        scanned_paths = [p for p in event_paths if LibraryScanner._platform_dir(p).parent in self.scan_folders]
         for skipped_path in set(event_paths) - set(scanned_paths):
             logger.debug(f"[WATCHDOGSYNC] Ignoring file outside platform and core folders: {skipped_path}")
         game_changed_files = LibraryScanner._parse_watchdog_events(event_paths=scanned_paths)
@@ -554,7 +567,7 @@ class LibraryScanner:
         return games_dict
     # endregion
 
-    SYNC_CONFLICT_PATTERN = re.compile(r"^(?P<base>.+)\.sync-conflict-(?P<stamp>\d{8}-\d{6})(?:-(?P<device>[A-Z0-9]{7}))?(?P<ext>\..*)?$")
+    SYNC_CONFLICT_PATTERN = SYNC_CONFLICT_PATTERN
     SCREENSHOT_PAIR_SECONDS = 60
 
     @staticmethod
@@ -669,3 +682,10 @@ class LibraryScanner:
         event = event_path.name
         logger.debug(f"[WATCHDOGSYNC] Found modified savedata: {event}.")
         return LibraryScanner._platform_dir(event_path).name, LibraryScanner._parse_game_file(event_path)[0]
+
+
+def local_name(romm: SaveFile | SaveState) -> str:
+    """Name a RomM file gets in the sync folder: MinArch can't read the timestamp Grout (MinUI) adds."""
+    if romm.emulator in MINUI_TAGS:
+        return LibraryScanner.WEBPLAYER_STAMP.sub("", romm.path.stem) + romm.path.suffix
+    return romm.path.name

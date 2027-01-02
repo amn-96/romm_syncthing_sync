@@ -8,7 +8,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application code
 COPY src/ ./src/
-RUN rm -rf ./src/experimental
 COPY romm_sync.py VERSION platform_mapping.yaml ./
 
 # Create data directories

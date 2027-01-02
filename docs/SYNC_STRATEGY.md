@@ -15,9 +15,12 @@ Terms:
 | Source | Layout in the sync folder | Pushes to RomM | Pulls from RomM | Snapshots |
 |---|---|---|---|---|
 | RetroArch and other frontends that follow the [recommended layout](../CONFIGURATION_GUIDE.md#sorting-by-core-and-content-directory) | saves flat per platform, states in per-core folders | yes | yes | yes |
-| Peanuts Native (Switch), via `STANDALONE_EMU_SYNC_FOLDER` | a save folder per title ID, zipped by romm_sync into a staging folder | yes | **no** | yes |
+| Peanuts Native (Switch), via `STANDALONE_EMU_SYNC_FOLDER` | save folders per title ID, zipped by Sigil into a staging folder | yes | **no** | yes |
+| ARMSX2 (PS2), via `STANDALONE_EMU_SYNC_FOLDER` | shared memory cards, split per game by Sigil, and state files, copied into a staging folder | yes | **no** | yes |
 
 Peanuts Native is push-only for now: RomM has no official save support or in-browser play for it, so nothing in RomM changes those saves, and romm_sync never writes to the emulator's folder. If something uploads to its snapshot channel in RomM, the game is flagged in Needs you like any other moved channel, but RomM's side is never taken; keep the sync folder's. See [standalone emulators](STANDALONE_EMULATOR_SUPPORT.md).
+
+ARMSX2 is push-only too, and handles RomM-side changes the same way.
 
 ## 1. Baseline
 
@@ -159,7 +162,7 @@ Discarded copies go to `DATA_DIR/backups`, outside the sync folders so Syncthing
 
 States are tracked by file name, so `Game.state` and `Game.state1` are separate. If the same file name exists in several folders of a platform (flat and core, or two cores), only the newest copy is synced; flat-plus-core duplicates are flagged in the UI.
 
-**Core folders.** A subfolder of a platform folder is a core folder if its name resolves to a core id: a core known to RomM's web player (EmulatorJS), a built-in RetroArch folder name such as `Beetle PCE Fast` (aliases are in `src/cores.py`), or one you add under `cores:` in `platform_mapping.yaml`. Case and punctuation are ignored (`mGBA` is `mgba`). The folder name becomes the save's emulator in RomM. Other subfolders are skipped with a warning, and dot-folders (`.stversions`, `.stfolder`) silently.
+**Core folders.** A subfolder of a platform folder is a core folder if its name resolves to a core id: a core known to RomM's web player (EmulatorJS), a built-in RetroArch folder name such as `Beetle PCE Fast` (aliases are in `src/shared/cores.py`), or one you add under `cores:` in `platform_mapping.yaml`. Case and punctuation are ignored (`mGBA` is `mgba`). The folder name becomes the save's emulator in RomM. Other subfolders are skipped with a warning, and dot-folders (`.stversions`, `.stfolder`) silently.
 
 Recommended: saves flat per platform, states in core folders (states only load in the core that wrote them). A RomM save that arrives with an emulator and no matching core folder waits under Needs you, where **Add to Local** puts it flat or in a core folder. The exception is the first fill of an empty library from the setup wizard: there every RomM file goes where the picked layout puts it, and core folders are created as needed. A file with no emulator always lands flat.
 
@@ -210,7 +213,7 @@ Pushing a state also uploads its `.state.png` screenshot if present. A change to
 
 | Trigger | When | What it does |
 |---|---|---|
-| Startup | On start (`FULL_INITIAL_SYNC`: `true` default, `false`, or `force`) | Pull pass, then push pass, over all games |
+| Startup | On start, once saves have been unchanged for 10 s (`FULL_INITIAL_SYNC`: `true` default, `false`, or `force`) | Pull pass, then push pass, over all games |
 | Watch (`SYNC_MODE=watch`, default) | After files in a sync folder stop changing for `WATCHDOG_DELAY_SECONDS` (default 60) | Syncs only the affected games |
 | Scheduled pull | Watch mode, two-way, every `PULL_INTERVAL_SECONDS` (default 1800) | Pull only. Catches RomM-side changes, which no file event can see. Skipped if RomM is unchanged, except every `FULL_PULL_INTERVAL_HOURS` (default 24) |
 | Periodic (`SYNC_MODE=periodic`, deprecated) | Every `SYNC_INTERVAL_SECONDS` (default 1800) | A full sync |

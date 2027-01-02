@@ -18,6 +18,6 @@ services:
       # Writable, so the app also pulls RomM changes into the sync folders. Add :ro to a mount (or set PUSH_ONLY=true) to only push to RomM.
       - ${SAVE_SYNC_FOLDER}:/syncdata/saves
       - ${STATE_SYNC_FOLDER}:/syncdata/states
-      # - ${STANDALONE_EMU_SYNC_FOLDER}:/external_emu  # Uncomment for Peanuts Native saves (README, "Standalone Emulators").
+      # - ${STANDALONE_EMU_SYNC_FOLDER}:/external_emu  # Uncomment for Peanuts Native or ARMSX2 saves (README, "Standalone Emulators").
       # - ${PLATFORM_MAP_FILE}:/config/platform_mapping.yaml  # Uncomment to add your own folder names. Keep the target path.
       - ${DATA_DIR:-./romm_sync_data}:/data  # history database and backups

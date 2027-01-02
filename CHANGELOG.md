@@ -1,5 +1,28 @@
 # Changelog
 
+## [3.3.0] - 2027-01-02
+- Adds support for the ARMSX2 standalone emulator.
+- Packages standalone emulator saves with [Sigil](https://github.com/rommapp/argosy-sigil), RomM's own save library, so they match RomM's first-party integrations.
+- Refactors the romm_sync API to consolidate code to one truth source and registry linking sync logic to conflict detection to resolution end to end as it should've been. **This is technically a breaking API change** if you used these agentically. It improves agentic/programmatic conflict management.
+
+### Added
+- **ARMSX2 (PS2)** memory card saves and save states back up to RomM, one card per game. Push-only. See [STANDALONE_EMULATOR_SUPPORT.md](docs/STANDALONE_EMULATOR_SUPPORT.md#armsx2-playstation-2).
+- **Now uses Sigil's logic** to pack Standalone Emulator saves. Currently, this applies to Peanuts Native and ARMSX2 saves. Each Peanuts Native game uploads once more after upgrading.
+- **One API for Needs You:** Full programmatic/agentic conflict resolution (enabled by the corrected API structure). `GET /api/issues` lists every issue with its choices, `POST /api/issues/resolve` settles one, and a generated `/llms.txt` guides agents. ROM identifier filters work after the first full sync. See [WEBUI.md](docs/WEBUI.md#6-status-api).
+
+### Changed
+- **Breaking (API):** `/api/issues` replaces the separate resolve routes and the matching `/api/state` lists, and `/api/games` rejects unknown filters. See [the replacements](docs/WEBUI.md#removed-routes).
+  - I noticed on looking over all the new frontend APIs that the UI and the API were listing conflicts differently, and that the UI workflows for each conflict type were scattered and unlinked. This cleans things up and I added many more comprehensive tests that should come in handy.
+- **Choices that can't be made are greyed out with the reason**, and a choice made on an out-of-date page is refused.
+- **Full syncs** read RomM's saves and states in bulk and retry a failed read (faster full syncs).
+- **RomM 5.5 or later is now recommended.** An older version is marked in the maintenance menu.
+
+### Fixed
+- **Watch mode** picks up files Syncthing delivers, including brand-new saves, and no longer skips Peanuts Native saves when `WATCHDOG_DELAY_SECONDS` is under 30.
+- **The first sync** now waits until saves have been unchanged for 10 seconds, so half-written files aren't uploaded.
+- **Peanuts Native** device saves (`<title ID>_device/`) are synced as per Sigil's logic (big s/o to the RomM team for testing many more edge cases than I could!), and "Keep RomM" is refused rather than undone by the next sync.
+- **"Keep sync folder"** is refused while the sync folders are empty, instead of uploading an empty snapshot.
+
 ## [3.2.0] - 2026-12-26
 Fixes arcade matching on RomM 5.5 and duplicates that kept coming back. No migration needed.
 

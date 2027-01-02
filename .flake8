@@ -10,6 +10,5 @@ exclude =
     dist,
     build,
     .eggs,
-    src/experimental/*
 max-line-length = 256
 max-complexity = 10

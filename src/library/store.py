@@ -10,10 +10,12 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from .games_class import Game, SaveFile, SaveState, local_for, paired_romm
-from .two_way_sync import file_md5, iso, local_name
+from ..shared.content_hash import file_md5
+from .library_classes import local_name
+from .romm_api_func import ROM_IDS
 
 if TYPE_CHECKING:
-    from .two_way_sync import TwoWaySync
+    from ..sync.two_way_sync import TwoWaySync
 
 KEY = ("rom_id", "kind", "file_name", "emulator")
 LIBRARY_COLUMNS = (*KEY, "platform_slug", "platform_name", "platform_id", "local_platform", "game_name", "cover_path",
@@ -43,6 +45,10 @@ CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS channels (rom_id INTEGER PRIMARY KEY, rom_file_id INTEGER, channel_id TEXT NOT NULL, snapshot_id INTEGER,
                                      digest TEXT, cores TEXT NOT NULL DEFAULT '[]', conflict_id INTEGER, save_name TEXT);
 """
+
+
+def iso(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
 
 
 def now_iso() -> str:
@@ -190,7 +196,7 @@ class Store:
         with self._lock, self._db:
             for table in ("sync_events", "sync_runs", "library", "channels"):
                 self._db.execute(f"DELETE FROM {table}")
-        self.kv_delete("orphans", "unmatched", "ambiguous", "rom_sha1")
+        self.kv_delete("orphans", "unmatched", "ambiguous", "held_saves", "rom_ids")
 
     def channel(self, rom_id: int) -> dict | None:
         """Our last snapshot push to the game's own channel."""
@@ -238,8 +244,8 @@ class Store:
         self.kv_set("orphans", self.orphan_events(set(romm_games)))
         for key, listed in (("ambiguous", ambiguous_games), ("unmatched", unmatched_games)):
             self.kv_set(key, listed(games, self.kv_get(key) if partial else None))
-        self.kv_set("rom_sha1", ((self.kv_get("rom_sha1") if partial else None) or {}) | {
-            str(game.romm_id): romm_games[game.romm_id].get("sha1_hash") for game in matched_games})
+        self.kv_set("rom_ids", ((self.kv_get("rom_ids") if partial else None) or {}) | {
+            str(game.romm_id): {column: value for column in ROM_IDS if (value := romm_games[game.romm_id].get(column))} for game in matched_games})
         self.kv_set("romm_library", {"roms": len(romm_library), "size_bytes": sum(game["fs_size_bytes"] for game in romm_library)})
 
 

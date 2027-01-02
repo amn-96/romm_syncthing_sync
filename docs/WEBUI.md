@@ -28,9 +28,10 @@ The toggle in the top right switches between the two themes.
   - *several save files*: a game that syncs as RomM snapshots has more than one save file, usually from emulators that save in different formats (`.srm` and `.sav`). The snapshot keeps the save it already held and the others sync file by file. **Keep this save** keeps one: the others go to the backup folder, and their file-by-file copies in RomM are backed up and deleted, since the next pull would download them again. **Keep all** leaves them syncing as they are, until the set of save files changes. If romm_sync has no record of which save the snapshot holds, the game doesn't sync until one is kept.
   - *Syncthing copy*: a `.sync-conflict` copy left by Syncthing.
   - *Not synced: N RomM matches*: the local game name matches several RomM games.
+  - *Not synced*: a standalone emulator's save or memory card couldn't be read safely; the card says why and what to do. It clears once fixed.
 - **Last Synced.** Under "Sync Overview": the games whose files moved most recently, newest first, as one row of small cards (cover, how long ago, number of saves and states, and a check or an exclamation mark if the game has an open issue). Only real transfers count, so a sync that found nothing to do adds nothing. Click a card to open the game. A phone shows up to three, a wide screen as many as fit.
-- **Stats bar.** Library totals (games tracked, saves, states, platforms) and an icon that opens RomM. It sticks to the top of the window when you scroll past it and becomes the action bar (see below).
-- **Top right.** The theme toggle, **Tools** (open RomM, the Syncthing Share Wizard, pull changes from RomM, prune backups) and the maintenance menu: rebuild the library (a full sync), re-baseline the sync DB (forget the history and re-learn it from the files on disk; differing files then need your decision) and reset UI messages (show dismissed warnings and notices again). In push-only mode the menu notes that nothing is written to the sync folders and the actions that write are disabled.
+- **Stats bar.** Library totals (games tracked, saves, states, platforms). It sticks to the top of the window when you scroll past it and becomes the action bar (see below).
+- **Top right.** The theme toggle, **Tools** (open RomM, the Syncthing Share Wizard, pull changes from RomM, prune backups) and the maintenance menu: rebuild the library (a full sync), re-baseline the sync DB (forget the history and re-learn it from the files on disk; differing files then need your decision) and reset UI messages (show dismissed warnings and notices again). In push-only mode the menu notes that nothing is written to the sync folders and the actions that write are disabled. Rebuild starts at once, without waiting for Syncthing to finish, so a rebuild during Syncthing activity can leave corrupted saves in RomM. Your sync folders are safe; rebuild again once Syncthing is idle to fix RomM.
 
 ### The action bar
 
@@ -88,7 +89,7 @@ The **filter** icon, beside the search box, opens the **All / Conflicts / One Si
 
 After an upgrade, a dismissable notice at the top of "Needs you" can introduce a new feature that needs a setting, such as `ROMM_SNAPSHOTS` while it is unset, or a RomM change that affects your library, such as RomM 5.5's arcade platforms when a sync folder is named `mame`, `fbneo`, `fba` or `cps1`-`cps3`. Dismissed, it does not return.
 
-Click a card in "Needs you" to open that game's issues. Each file is shown side by side, the Syncthing copy and the RomM copy, with its modified time, size and the first characters of its md5. Pick **Keep Syncthing copy** or **Keep RomM copy**. The copy you did not keep is saved to the backup folder first, and the file then syncs normally. There are two cases, which differ in what the app knows.
+Click a card in "Needs you" to open that game's issues. Each file is shown side by side, the Syncthing copy and the RomM copy, with its modified time, size and the first characters of its md5. Pick **Keep Syncthing copy** or **Keep RomM copy**. The copy you did not keep is saved to the backup folder first, and the file then syncs normally. A button that can't be used now is greyed out, and says why on hover or tap. There are two cases, which differ in what the app knows.
 
 ### Changed on both sides (conflict)
 
@@ -142,27 +143,27 @@ The page says so in two places: a **Push-only** chip in the top right and the li
 
 ![Differences in push-only mode](webgui-images/webgui_pushonly-differences.png)
 
-In a modal, **Keep RomM copy** is greyed out because it would overwrite the sync-folder file. **Keep Syncthing copy** still works, since it only uploads. Add to Local and the Syncthing conflict actions are disabled the same way. In push-only a RomM-side change to a file you did not touch also shows as a conflict, because the app cannot pull it: keep the Syncthing copy to overwrite RomM, or copy RomM's file into the sync folder yourself and re-baseline.
+In a modal, **Keep RomM copy** is greyed out because it would overwrite the sync-folder file. **Keep Syncthing copy** still works, since it only uploads. Add to Local and the Syncthing conflict actions are disabled the same way, each with its reason. In push-only a RomM-side change to a file you did not touch also shows as a conflict, because the app cannot pull it: keep the Syncthing copy to overwrite RomM, or copy RomM's file into the sync folder yourself and re-baseline.
 
 ![Actions menu in push-only mode](webgui-images/webgui_pushonly-menu.png)
 
 The **Tools** button (grid icon, top right) opens RomM in a new tab, starts the [Syncthing Share Wizard](SYNCTHING_SETUP.md), pulls changes from RomM on demand, and prunes backups. In push-only mode "Pull changes from RomM" is disabled.
 
-The maintenance menu (the cog beside it) starts with a read-only **Server info** block: the RomM user the app is connected as (avatar, name and role) beside its heading, this app's version, the RomM version (checked every 30 minutes and each time the menu opens; a red ⚠ on the menu button means RomM did not answer) and a collapsible **Sync Configuration** list of the settings that shape the sync. Then come the server totals and the maintenance actions. When ghcr.io has a newer version, a ⚠ line linking its release notes leads the maintenance section, and a popup points at the menu button for a few seconds after the page loads. In push-only mode a note explains why nothing is written. Unlike two-way mode, push-only still decides what to upload by modified time, so see [Sync strategy](SYNC_STRATEGY.md#push-only-and-force-push) before relying on it.
+The maintenance menu (the cog beside it) starts with a read-only **Server info** block: the RomM user the app is connected as (avatar, name and role) beside its heading, this app's version, the RomM version (checked every 30 minutes and each time the menu opens; a red ⚠ on the menu button means RomM did not answer) and a collapsible **Sync Configuration** list of the settings that shape the sync. Then come the server totals and the maintenance actions. When ghcr.io has a newer version, a ⚠ line linking its release notes leads the maintenance section, and a popup points at the menu button for a few seconds after the page loads. In push-only mode a note explains why nothing is written. See [Sync strategy](SYNC_STRATEGY.md#push-only-and-force-push) for how push-only decides what to upload.
 
 ## 5. Also on the page
 
 - **Unmatched games.** Below the overview and above the application log, a collapsed list of local games that match no RomM game, with a hint to check the platform mapping and the ROM's file name. It is informational: nothing is held or changed.
 - **Application log.** The most recent log lines, collapsed by default, in the same colors as the terminal.
 - **Library Structure.** Notes under "Needs you" about folder layout, in a section you can fold. Two folders that feed one RomM platform get a dismissible note with a **Consolidate** button, which previews the merge and states that the newest copy wins before you confirm ([details](SYNC_STRATEGY.md#two-folders-for-one-platform)).
-- **Game history.** Click any file row to see every push, pull, match and resolution for that game, including failed transfers. **Replace RomM's copies**, at the bottom of that view, backs up and deletes RomM's saves and states for the game, then uploads the sync folder's under their cores. Files only in RomM are not re-uploaded. Not offered for games on snapshots.
+- **Game history.** Click any file row to see every push, pull, match and resolution for that game, including failed transfers. **Replace RomM's copies**, at the bottom of that view, backs up and deletes RomM's saves and states for the game, then uploads the sync folder's under their cores. Files only in RomM are not re-uploaded. Disabled for games on snapshots.
 - **Notes under "Needs you".** Games whose history is orphaned (the ROM was removed or re-added in RomM) and files that exist both in a platform folder and a core folder (only the newest copy is synced; **Keep this copy** backs up and deletes the others, along with their RomM copies).
 
 Every action that writes shares one lock with the sync loop, so a click waits for a running sync to finish.
 
 ## 6. Status API
 
-For scripts and agents debugging a sync, read-only endpoints answer the same questions as the page in small JSON responses. An agent that knows only the address can find its way: `/llms.txt` explains the API and how to resolve each kind of problem, `GET /api` lists every route, every response carries a `Link` header to `/openapi.json`, and a 404 on an unknown path names all three. Field descriptions are at `http://<host>:8080/docs`.
+For scripts and agents, the API answers the same questions as the page in small JSON responses, and settles the same issues. An agent that knows only the address can find its way: `/llms.txt` explains the API and how to choose for each kind of issue, `GET /api` lists every route, every response carries a `Link` header to `/openapi.json`, and a 404 on an unknown path names all three. Field descriptions are at `http://<host>:8080/docs`.
 
 Every endpoint needs the login when one is set. Scripts and agents can instead send `WEBUI_API_KEY` as `Authorization: Bearer <key>` or `X-API-Key: <key>`. A request with neither gets `401` with `{"detail": "Login required."}`. A browser POST started by another site (`Sec-Fetch-Site: cross-site`) gets `403`, login or not; scripts don't send that header.
 
@@ -170,13 +171,63 @@ File status and Syncthing conflict copies are separate: a game can be `synced` a
 
 | Endpoint | Returns |
 |---|---|
+| `GET /llms.txt` | How to use the API, with each kind of issue and its options |
 | `GET /api` | Every route with a one-line summary |
-| `GET /api/status` | App version, sync mode, the last sync (times, files checked, errors), file counts per status, Syncthing conflict count, unmatched and ambiguous game counts, and `links` to the route listing each non-zero count |
-| `GET /api/games` | Every tracked game as `{rom_id, name, platform, status, files, syncthing_conflicts}`, where `status` is the most serious of `conflict`, `differs`, `blocked`, `synced`. Filters: `?status=blocked`, `?syncthing_conflicts=true`, `?platform=gba` (RomM slug), `?q=zelda` (name contains) |
-| `GET /api/games/{rom_id}` | One game: every file with its status, note, and the sync-folder and RomM copies (time, device, size, md5, RomM file ID), its Syncthing conflict copies, plus the ROM's SHA-1 |
+| `GET /api/status` | App version, sync mode, `push_only`, `degraded`, the last sync (times, files checked, errors), file counts per status, Syncthing conflict count, open `issues` per kind, unmatched and ambiguous game counts, and `links` to the route listing each non-zero count |
+| `GET /api/issues` | Everything waiting for a decision, and the ways to settle it. Filters: `kind`, `file_name` and the game filters below |
+| `POST /api/issues/resolve` | Takes one action's `body` |
+| `POST /api/issues/resolve-many` | Takes a list of bodies |
+| `GET /api/games` | Every tracked game as `{rom_id, name, platform, status, files, syncthing_conflicts}`, where `status` is the most serious of `conflict`, `differs`, `blocked`, `synced`. Filters: `status`, `syncthing_conflicts=true` and the game filters below |
+| `GET /api/games/{rom_id}` | One game: every file with its status, note, and the sync-folder and RomM copies (time, device, size, md5, RomM file ID), its Syncthing conflict copies, the ROM's SHA-1, and `replace` (Replace RomM's copies) |
 | `GET /api/syncthing-conflicts` | Every Syncthing conflict copy, with its `rom_id` (null for an untracked file) and the current file it conflicts with |
 | `GET /api/games/{rom_id}/history` | That game's sync events, newest first |
-| `GET /api/romm-status` | RomM's version, or the error reaching it |
+| `GET /api/romm-status` | RomM's version and whether it is older than 5.5, or the error reaching it |
 | `GET /api/update-status` | The newest published version on ghcr.io, whether it is newer than this one, and its release notes. Checked at most every 6 hours; empty when ghcr.io could not be reached, which logs a warning |
 
-`rom_id` is RomM's ID for the ROM.
+`rom_id` is RomM's ID for the ROM. The game filters are `rom_id`, `platform` (RomM slug), `q` (part of the name) and RomM's ROM identifiers such as `sha1_hash` or `igdb_id`; `/llms.txt` lists them all. Identifiers are filled in by the first full sync after an upgrade. An unknown filter gets a `422`.
+
+### Issues
+
+```json
+{
+  "id": "conflict:1a2b3c4d5e6f",
+  "kind": "conflict",
+  "version": "0f9e8d7c6b5a",
+  "counts": true,
+  "game": {"rom_id": 1, "name": "Foo", "platform_slug": "gba", "folder": "gba", "ids": {"sha1_hash": "..."}},
+  "details": {"file_name": "Foo.srm", "local": {"...": "..."}, "romm": {"...": "..."}},
+  "actions": [
+    {"option": "keep_local", "target": null, "unavailable": null, "web_only": null,
+     "body": {"id": "conflict:1a2b3c4d5e6f", "version": "0f9e8d7c6b5a", "option": "keep_local"}}
+  ]
+}
+```
+
+`details` depends on the kind (see `/openapi.json`). `counts` marks what adds up to the page's "Needs you" number. `target` says which file, where one option repeats per file.
+
+### Resolving
+
+POST an action's `body` unchanged to `/api/issues/resolve`, or several to `/api/issues/resolve-many`, which checks all of them before applying any. The reply is `{"message": ...}`.
+
+- `unavailable` says why the action would be refused now. One with `web_only` set is a fix with several steps, finished on the page.
+- `404`: the issue is gone, so it may already be resolved.
+- `409`: it changed since it was listed, or the option is refused. If a file changed after the last sync, nothing is done and a sync runs, so listing again shows it.
+- `500`: RomM or the disk failed.
+
+### Removed routes
+
+| Removed | Use: `kind` and `option` |
+|---|---|
+| `POST /api/conflicts/resolve` | `conflict` or `differs`: `keep_local`, `keep_romm` |
+| `POST /api/snapshot-conflicts/resolve` | `snapshot_conflict`: `keep_local`, `keep_romm`, `keep_romm_delete_extra` |
+| `POST /api/save-choices/resolve` | `save_choice`: `keep_save`, `keep_all` |
+| `POST /api/blocked/add-local` | `blocked`: `add_local_content`, `add_local_core` |
+| `POST /api/blocked/delete-romm` | `blocked`: `delete_romm` |
+| `POST /api/games/{rom_id}/replace-romm` | `replace`, from `GET /api/games/{rom_id}` |
+| `POST /api/syncthing-conflicts/resolve` | `syncthing_conflict`: `keep_original`, `keep_conflict` |
+| `POST /api/syncthing-conflicts/keep-current` | `keep_original` bodies to `resolve-many` |
+| `POST /api/library-duplicates/resolve` | `duplicate`: `keep_copy` |
+| `POST /api/orphans/dismiss` | `orphan`: `dismiss` bodies to `resolve-many` |
+| `POST /api/warnings/{id}/dismiss` for a library note | `library_structure`: `dismiss` |
+
+`GET /api/state`, which feeds the page, lists issues in `issues`; its per-category arrays are gone.
