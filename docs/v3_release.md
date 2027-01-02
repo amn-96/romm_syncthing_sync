@@ -79,7 +79,3 @@ Nothing to change. Optional:
 - Add `SYNCTHING_URL` and `SYNCTHING_API_KEY` to `.env` if you haven't, so the wizard connects on its own.
 - Delete `SYNCTHING_EXPERIMENTAL_CONFIGURATOR_FLAG` from `.env` if you tried the wizard before v3. It does nothing now.
 - Move off `SYNC_MODE=periodic`.
-
-## Known issue
-
-Re-running the wizard doesn't repair a share setup that was cut off partway, for example by a device going to sleep during Apply. Fix planned for 3.0.1.

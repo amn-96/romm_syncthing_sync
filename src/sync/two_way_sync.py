@@ -1,35 +1,32 @@
 """Conflict detection and transfers between the sync folders and RomM, on top of the history in the Store.
 
-The push decision itself stays in Game._romm_sync (mtime based). In push-only mode this only records and
-reports: it never writes to a sync folder. Failed transfers are logged as events with success=0, which are never baselines."""
+`TwoWaySync.verdict` decides what happens to a file, by content. In push-only mode nothing is ever written to
+a sync folder. Failed transfers are logged as events with success=0, which are never baselines."""
 import hashlib
 import os
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import requests
 from loguru import logger
 
-from .config import Config
-from .content_hash import file_md5
-from .cores import MINUI_TAGS, RETROARCH_FOLDERS, core_of, normalize_core
-from .games_class import Game, SaveFile, SaveState, paired_romm, state_slot
-from .library_classes import LibraryScanner
+from ..config import Config
+from ..shared.content_hash import file_md5
+from ..shared.cores import MINUI_TAGS, RETROARCH_FOLDERS, core_of, normalize_core
+from ..library.games_class import Game, SaveFile, SaveState, paired_romm, state_slot
+from ..library.library_classes import local_name
+from ..library.store import iso
 from .snapshots import SnapshotSync
-from .romm_api_func import romm_stamp
-from .request_errors import describe_rejection, describe_request_error, rejection_detail
-from .syncthing import SyncthingResolver
-from .syncthing_setup import subdirs
+from ..library.romm_api_func import romm_stamp
+from ..shared.request_errors import describe_rejection, describe_request_error, rejection_detail
+from ..syncthing.devices import SyncthingResolver
+from ..library.library_tree import screenshot_of, subdirs
 
 if TYPE_CHECKING:
     from .snapshots import Plan
-    from .store import Store
-
-def iso(timestamp: float) -> str:
-    return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
-
+    from ..library.store import Store
 
 def romm_fields(response: dict, uploaded_hash: str) -> dict:
     """Event columns describing the RomM copy right after we uploaded `uploaded_hash`'s bytes (RomM doesn't hash states)."""
@@ -37,17 +34,10 @@ def romm_fields(response: dict, uploaded_hash: str) -> dict:
             "romm_updated_at": romm_stamp(datetime.fromisoformat(response["updated_at"]))}
 
 
-def local_name(romm: SaveFile | SaveState) -> str:
-    """Name a RomM file gets in the sync folder: MinArch can't read the timestamp Grout (MinUI) adds."""
-    if romm.emulator in MINUI_TAGS:
-        return LibraryScanner.WEBPLAYER_STAMP.sub("", romm.path.stem) + romm.path.suffix
-    return romm.path.name
-
-
 def local_copy(kind: str, path: Path, platform_id: int, emulator: str | None, modified_at: datetime) -> SaveFile | SaveState:
     if kind == "save":
         return SaveFile(path=path, platform_id=platform_id, modified_at=modified_at, emulator=emulator)
-    screenshot = Path(f"{path}.png")
+    screenshot = screenshot_of(path)
     return SaveState(path=path, platform_id=platform_id, emulator=emulator, modified_at=modified_at,
                      slot=state_slot(path.name), screenshot=screenshot if screenshot.exists() else None)
 
@@ -186,8 +176,8 @@ class TwoWaySync:
         temp_path = path.with_name(f"~{path.name}.romm_sync")  # '~' is in METADATA_FILE_FILTERS, so neither we nor Syncthing's scans pick it up
         temp_path.write_bytes(content)
         os.utime(temp_path, (mtime.timestamp(), mtime.timestamp()))
+        self.written[path] = temp_path.stat().st_mtime_ns
         os.replace(temp_path, path)
-        self.written[path] = path.stat().st_mtime_ns
 
     def pull(self, rom_id: int, kind: str, local: SaveFile | SaveState, romm: SaveFile | SaveState) -> None:
         """Write RomM's copy to local.path. No backup: this only runs when the local copy is unchanged since the last sync."""

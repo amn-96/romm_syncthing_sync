@@ -12,11 +12,12 @@ from typing import TYPE_CHECKING
 import requests
 from loguru import logger
 
-from .config import Config
-from .content_hash import file_md5, is_archive
-from .cores import core_of
-from .games_class import Game, SaveFile, SaveState, paired_romm, state_slot
-from .library_classes import LibraryScanner
+from ..config import Config
+from ..shared.content_hash import file_md5, is_archive
+from ..shared.cores import core_of
+from ..library.games_class import Game, SaveFile, SaveState, paired_romm, state_slot
+from ..library.library_classes import LibraryScanner
+from ..library.library_tree import screenshot_of
 
 if TYPE_CHECKING:
     from .two_way_sync import TwoWaySync
@@ -77,7 +78,7 @@ class Plan:
         for core, slots in self.states.items():
             for slot, path in slots.items():
                 parts[f"state:{core}:{slot}"] = path
-                if (screenshot := Path(f"{path}.png")).exists():
+                if (screenshot := screenshot_of(path)).exists():
                     parts[f"state:{core}:{slot}:screenshot"] = screenshot
         return parts
 
@@ -203,7 +204,7 @@ class SnapshotSync:
             superseded = paired_romm(local, romms)
             romms[:] = [romm for romm in romms if romm is not superseded]
             if entry:
-                romms.append(type(local)(path=Path(local.path.name), platform_id=local.platform_id, emulator=local.emulator, modified_at=created_at,
+                romms.append((SaveFile if isinstance(local, SaveFile) else SaveState)(path=Path(local.path.name), platform_id=local.platform_id, emulator=local.emulator, modified_at=created_at,
                                          id=entry["id"], content_hash=entry["content_hash"], size=entry["file_size_bytes"], snapshot_id=snapshot["id"], **fields))
 
         for save in game.local_save_files:
@@ -310,6 +311,8 @@ class SnapshotSync:
     def conflicts(self) -> dict[int, tuple[Game, int]]:
         """Games whose channel moved in RomM, by RomM id, with the id of RomM's current snapshot. Without a file of its own in the library
         a game has no name to read its folders by, so it is not listed."""
+        if not (moved := self.store.snapshot_conflicts()):
+            return {}
         save_names = {row["rom_id"]: row["save_name"] for row in self.store.channel_rows()}
         # the row of the save the channel holds names the game; any other row of the ROM may be a stray file with a name of its own
         local_paths = {}
@@ -317,7 +320,7 @@ class SnapshotSync:
             if row["file_name"] == save_names.get(row["rom_id"]) or row["rom_id"] not in local_paths:
                 local_paths[row["rom_id"]] = row
         games = {}
-        for rom_id, conflict_id in self.store.snapshot_conflicts().items():
+        for rom_id, conflict_id in moved.items():
             if row := local_paths.get(rom_id):
                 path = Path(row["local_path"])
                 games[rom_id] = (Game(name=LibraryScanner._parse_game_file(path)[0], path=path.parent, platform=row["local_platform"],
@@ -325,7 +328,7 @@ class SnapshotSync:
         return games
 
     def external_rom_ids(self) -> set[int]:
-        """Games whose saves are staged from a standalone emulator's own folder (Peanuts Native). They only push: nothing can be written back."""
+        """Games whose saves are staged from a standalone emulator's own folder. They only push: nothing can be written back."""
         staging = self.cfg.external_staging_dir
         return {row["rom_id"] for row in self.store.library() if staging and row["local_path"] and Path(row["local_path"]).is_relative_to(staging)}
 

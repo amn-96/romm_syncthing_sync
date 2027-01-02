@@ -2,7 +2,7 @@
 
 romm_sync keeps one SQLite file, `DATA_DIR/romm_sync.db` (`/data/romm_sync.db` in the container). `/data` must be a persistent volume: the history is also the baseline for change detection, and copies discarded when resolving a conflict go to `/data/backups` as `{UTC time}_{rom_id}_{md5[:8]}_{file name}` (identical content is stored once), outside the Syncthing folders so they are not propagated to every device. The DB works with read-only (`:ro`) sync mounts.
 
-Code: `src/store.py` (`Store`). There are no migrations; the tables are created with `CREATE TABLE IF NOT EXISTS`.
+Code: `src/library/store.py` (`Store`). Tables are created with `CREATE TABLE IF NOT EXISTS`; columns added later are added on startup with `ALTER TABLE`.
 
 An older `f/syncfromromm` database (tables `sync_log`, `file_state`) in the same file is ignored and can be dropped by deleting the file.
 

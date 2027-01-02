@@ -3,7 +3,7 @@
 [![Release](https://img.shields.io/github/v/release/amn-96/romm_syncthing_sync)](https://github.com/amn-96/romm_syncthing_sync/releases)
 [![License: MIT](https://img.shields.io/github/license/amn-96/romm_syncthing_sync)](https://github.com/amn-96/romm_syncthing_sync/blob/public/LICENSE)
 [![Docker image](https://img.shields.io/badge/ghcr.io-romm__syncthing__sync-blue?logo=docker&logoColor=white)](https://github.com/amn-96/romm_syncthing_sync/pkgs/container/romm_syncthing_sync)
-[![RomM Feature Support: 5.5.x](https://img.shields.io/badge/RomM_Feature_Support-5.5.x-orange)](https://romm.app/)
+[![RomM Feature Support: 5.5.x](https://img.shields.io/badge/RomM_Feature_Support-5.5.2-orange)](https://romm.app/)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/amn96)
 
 ![icon](docs/romm_sync-icon.png)
@@ -24,7 +24,7 @@ This all started when I set up Syncthing between my devices with RetroArch-based
 
 ## What you'll need
 - A server or NAS of some kind that hosts a central file sync. I use and recommend Syncthing. **New to Syncthing? The built-in [Share Wizard](docs/SYNCTHING_SETUP.md) creates the shares for your devices.**
-- A self-hosted instance of RomM that is accessible by the machine on which this app is deployed. **RomM 5.x is required** (device sync and `/content` downloads need it).
+- A self-hosted instance of RomM that is accessible by the machine on which this app is deployed. **RomM 5.x is required; 5.5 or later is recommended.**
 - Docker to deploy the app.
 
 ## What this does
@@ -57,29 +57,14 @@ It supports two specific settings in RetroArch's `Saving` menu.
 
 Keep saves and states in separate parent folders (`SAVE_SYNC_FOLDER` and `STATE_SYNC_FOLDER`).
 
-Other layouts still sync with RomM: saves sorted by core, flat states, or a mix, and a single library can have some files flat and some in core folders. Files in a core subfolder within a platform directory ("content directory") are sent to RomM with that core listed as their emulator.
-
-Saves and states can also share one parent folder (`ALL_SYNC_FOLDER`). Either way, files are sorted by platform folder first, with an optional core folder inside:
-```
-{SYNC_FOLDER}/
-├── Nintendo 64/
-│   ├── Game Name.srm
-│   ├── Game Name.state
-│   └── Game Name.state.png
-└── Game Boy Advance/
-    ├── Another Game.srm            (flat)
-    └── mGBA/                       (sorted by core)
-        ├── Game Name.srm
-        ├── Game Name.state
-        └── Game Name.state.png
-```
-See the [Configuration Guide](CONFIGURATION_GUIDE.md#sync-folder-layouts) for the single vs separate parent layouts and [possible incompatibilities](CONFIGURATION_GUIDE.md#possible-incompatibilities).
+Other layouts sync too: one shared parent folder, saves sorted by core, flat states, or a mix. See [Sync folder layouts](CONFIGURATION_GUIDE.md#sync-folder-layouts) for the folder trees and [possible incompatibilities](CONFIGURATION_GUIDE.md#possible-incompatibilities).
 
 ### Standalone Emulators
 Beginning with v3.1.0, RomM-Syncthing-Sync will sync save data from standalone emulators into RomM as well. Since each of these emulators use non-standard directory structures, this feature requires a special third folder to be bind mounted into the container (`- ${STANDALONE_EMU_SYNC_FOLDER}:/external_emu`). Within that folder, the same platform matching rules via `platform_mapping.yaml` will apply, and the app has special logic for all supported standalone emulators. 
 
 Currently supported: 
 - Switch via [Peanuts Native](https://github.com/igawa6/peanuts-native). 
+- PS2 via [ARMSX2](https://github.com/ARMSX2/ARMSX2): memory card saves and save states. See [setup notes](docs/STANDALONE_EMULATOR_SUPPORT.md#armsx2-playstation-2).
 
 More of these are coming as I get around to them.
 
@@ -95,13 +80,13 @@ A minimal `.env`:
 ROMM_URL=http://RomM-app:8000
 ROMM_AUTH_TYPE=api
 ROMM_API_TOKEN=your-token
-ROMM_SNAPSHOTS=true  # this default to false so a migration is not forced. Will start defaulting to true in 3.2.0.
+ROMM_SNAPSHOTS=true  # recommended; off unless set, so an existing install is not migrated
 
 # Either these two...
 SAVE_SYNC_FOLDER=/path/to/saves
 STATE_SYNC_FOLDER=/path/to/states
 # ...or just ALL_SYNC_FOLDER=/path/to/saves-and-states -- this is supported instead of both folders for sync but not recommended for best results with the automatic syncthing configurator
-# Optional: saves from standalone emulators (Switch via Peanuts Native). Also uncomment its mount in docker-compose.yml.
+# Optional: saves from standalone emulators (Switch via Peanuts Native, PS2 via ARMSX2). Also uncomment its mount in docker-compose.yml.
 # STANDALONE_EMU_SYNC_FOLDER=/path/to/standalone_emu
 
 DATA_DIR=./romm_sync_data
@@ -169,7 +154,7 @@ The full walkthrough, including resolving differences and RomM files that were n
 This dashboard supports HTTP Basic Auth and an API key (see the [Configuration Guide](CONFIGURATION_GUIDE.md#optional-variables)) as simple security. I do not expose any of my ports and I don't plan to set up extra security to account for it, nor have I done additional security hardening beyond the basics (see [WEBUI.md](docs/WEBUI.md)). **Please keep this on your LAN only unless you know what you're doing and have your own auth middleware.** I would recommend using a reverse proxy with HTTPS regardless.
 
 ### Warning
-With a two-way sync, this application now has the potential to *delete your saves*. Backups are always taken, placed in `/data/backup`, and no destructive operation is ever performed without user intervention, but please make your own backups and use Syncthing file versioning as cheap insurance. I am not responsible for anything you accidentally delete.
+With a two-way sync, this application now has the potential to *delete your saves*. Backups are always taken, placed in `/data/backups`, and no destructive operation is ever performed without user intervention, but please make your own backups and use Syncthing file versioning as cheap insurance. I am not responsible for anything you accidentally delete.
 
 ### Not affiliated with RomM
 romm_sync is an unofficial, independent companion for [RomM](https://romm.app). It is not affiliated with, endorsed by, or part of the RomM project. The RomM logo shown in the web UI's Tools menu links to your own RomM instance and is used unmodified under the [RomM brand guidelines](https://docs.romm.app/5.4.0/about/brand-guidelines/) to show that this tool integrates with RomM.
@@ -185,21 +170,18 @@ See [Known issues](CONFIGURATION_GUIDE.md#known-issues).
 ## Roadmap/Idea Dump Zone
 
 ### General
-- Improve conflict detection to try to automate more choices where it makes sense to be opinionated.
 - Clearer docs on save formats, to help avoid annoyances caused by wrong settings in external emulators that may write duplicate save files in a different file format back to RA directories (e.g. pokedaisy, GBA DS).
 - (maybe) Batocera support for the Syncthing configuration wizard (going from an organized directory to Batocera/Knulli's single lumped folder)
 - UI management of games that didn't get a match: overrides, ignore lists, etc.
 
 ### RomM Integration
-- Option to use Sigil's metadata to help auto-identify ROMs (?)
 - Multiple user support: I've been toying with this and have a way using YAML files and nested folder structures. I'm going to explore whether it makes sense to pursue a unified UI approach, i.e. user logins maintained by this app that then link to RomM.
 
 ### Standalone Emulators and Platform Support
+
 #### Solved, not released
 - **Asterwake/Banana Native Switch 2** Similar to Peanuts Native. I tested this with DK Bananza and OoT, syncing Asterwake (Android) with DKB Recomp and Longshot (Windows) and RomM. Takes some careful file export settings in Asterwake to make it work with Windows recomps too, but it's very doable and already works with RomM, the same as Peanuts Native.
-- **ARMSX2** A working method to extract game saves out of memory cards and upload them to RomM. Not tested yet (hence not released). Bringing those back into ARMSX2 is still needed for recovery.
 
 #### Not solved
 - **3DS** Azahar/RF. Faces a similar problem to Eden, in that saves are embedded in obscure directories on NAND paths. Might be able to make it work. States already work. Plan to look at Thread3d too.
 - **Dolphin** Standalone is probably not going to happen unless the Dolphin team fixes its scoped storage limitation. I will formally add support for its libretro core.
-- **PC** Droid Deck with its native Syncthing support should be possible. GameNative probably not, unless you do manual exports. Not tested yet, because these typically use Steam Cloud saves anyway.

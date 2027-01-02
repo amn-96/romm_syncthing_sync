@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional
 from pathlib import Path
 from loguru import logger
+import requests
 import threading
 import time
 from functools import wraps
@@ -13,51 +14,52 @@ from collections import Counter, defaultdict, namedtuple
 
 from time import perf_counter as tpc
 
-from .games_class import Game
-from .text import plural
+from ..library.games_class import Game
+from ..shared.text import plural
 from .conflict_resolution import ConflictResolution
 from .two_way_sync import TwoWaySync
 from .snapshots import SnapshotBlocked
-from .library_classes import LocalLibrary, RetroGameServer, LibraryScanner
-from .syncthing_setup import holds_files
-from .config import get_config, METADATA_FILE_FILTERS
-from .external_emu.switch_peanuts import TITLE_ID, is_switch_folder, load_titles, stage, stage_game
+from ..library.library_classes import LocalLibrary, RetroGameServer, LibraryScanner
+from ..library.library_tree import holds_files
+from ..config import get_config, METADATA_FILE_FILTERS
+from ..library.external_emu import EMULATORS
 from watchdog.events import FileSystemEventHandler
+from watchdog.observers import Observer
 
 
 ValidEvent = namedtuple("ValidEvent", ['path', 'type'])
 
 PRUNE_INTERVAL_SECONDS = 24 * 3600
 FETCH_RETRY_DELAYS_SECONDS = (5, 10)
+INITIAL_SYNC_QUIET_SECONDS = 10
 SYNC_LOCK = threading.Lock()  # held for every sync and every resolve action from the web UI
 
 
 class SyncProgress:
-    """Steps of the latest full sync or pull, for the web UI's progress bar. A full sync has one per RomM library page,
-    one for the pull pass and two per local game (fetch, push); the page count is only known once RomM answers the
-    first page. A pull replaces the estimate with one step per game once it knows which games it will pull."""
+    """The phase a running full sync or pull is in and how far through it, shown on the web UI's button. An item can take
+    several steps: in the last phase each game is fetched and then pushed."""
 
     def __init__(self):
-        self.done = self.total = 0
-        self.pages_counted = False
+        self.clear()
 
-    def start(self, local_games: int) -> None:
-        self.done, self.total, self.pages_counted = 0, 2 * local_games + 1, False
+    def begin(self, phase: str, total: int, steps_per_item: int = 1) -> None:
+        self.phase, self.total, self.steps_per_item, self.steps = phase, total, steps_per_item, 0
 
-    def romm_page(self, page_count: int) -> None:
-        if not self.pages_counted:
-            self.total += page_count
-            self.pages_counted = True
-        self.done += 1
+    def clear(self) -> None:
+        self.begin("", 0)
 
-    def games_to_pull(self, count: int) -> None:
-        self.total = self.done + count
+    @property
+    def done(self) -> int:
+        return self.steps // self.steps_per_item
 
     def advance(self) -> None:
-        self.done = min(self.done + 1, self.total)
+        self.steps = min(self.steps + 1, self.total * self.steps_per_item)
 
-    def finish(self) -> None:
-        self.done = self.total
+    def romm_page(self, page_count: int) -> None:
+        """The page count is only known once RomM answers the first page."""
+        if self.phase != "Loading RomM":
+            self.begin("Loading RomM", page_count)
+        self.advance()
 
 
 SYNC_PROGRESS = SyncProgress()
@@ -71,6 +73,16 @@ def synchronized(method):
     return locked
 
 
+def reports_progress(method):
+    @wraps(method)
+    def cleared_after(*args, **kwargs):
+        try:
+            return method(*args, **kwargs)
+        finally:
+            SYNC_PROGRESS.clear()
+    return cleared_after
+
+
 @dataclass
 class SyncResult:
     """Result of a sync operation."""
@@ -79,17 +91,6 @@ class SyncResult:
     unmatched_games: List[Game] = field(default_factory=list)
     success: bool = False
     error_message: Optional[str] = None
-
-    def summary(self) -> str:
-        """Return a human-readable summary of sync results."""
-        lines = []
-        lines.append(f"Status: {'SUCCESS' if self.success else 'FAILED'}")
-        lines.append(f"Games synced: {len(self.games_synced)}")
-        lines.append(f"Games failed: {len(self.games_failed)}")
-        lines.append(f"Unmatched games: {len(self.unmatched_games)}")
-        if self.error_message:
-            lines.append(f"Error: {self.error_message}")
-        return "\n".join(lines)
 
 
 class SyncOrchestrator:
@@ -111,53 +112,82 @@ class SyncOrchestrator:
         """Build fresh local and romm libraries in one step. For iniitialization.
         Unmatched games log at `unmatched_level`: WARNING at startup or on a full sync, so incremental passes don't repeat them."""
         lcl = LocalLibrary(app_cfg.sync_dirs)
-        lcl.build_local_library()
-        if progress:
-            progress.start(len(lcl.games))
-        local_platforms = lcl.platform_folders() | ({"switch"} if app_cfg.EXTERNAL_EMU_DIR else set())
+        emulators = EMULATORS if app_cfg.EXTERNAL_EMU_DIR else ()
+        local_platforms = lcl.platform_folders() | {emulator.platform for emulator in emulators}
         srv = RetroGameServer.build_romm_library(app_cfg.ROMM_CREDENTIALS, on_page=progress and progress.romm_page,
                                                  local_platforms=local_platforms, unmatched_level=unmatched_level)
-        if app_cfg.EXTERNAL_EMU_DIR:
-            staging_dir = app_cfg.external_staging_dir
-            staging_dir.mkdir(parents=True, exist_ok=True)
-            stage(app_cfg.EXTERNAL_EMU_DIR, staging_dir, srv.library, load_titles(), srv.get_romm_platform)
-            lcl.sync_folders.append(staging_dir)
-            lcl.build_local_library(only=[staging_dir])
+        lcl.build_local_library()
         LibraryScanner.match_to_romm(list(lcl.games.values()), srv, unmatched_level)
         lcl.hold_twins()
+        # after hold_twins, whose rescan reads only the sync folders; an emulator save's core folder can't make a twin differ
+        for emulator_class in emulators:
+            emulator = emulator_class(app_cfg, srv.get_romm_platform)
+            for save, rom in emulator.stage_all(srv.library):
+                lcl.add_emulator_save(save, rom, unmatched_level)
+            lcl.held_saves += emulator.held
         
         return srv, lcl
 
-    def _restage_external(self, event_paths: List[Path]) -> List[Path]:
-        """Events under an external emulator's switch platform folder become the staged zip of their game; anything else under the external dir is dropped."""
+    def _stage_changed_saves(self, event_paths: List[Path]) -> tuple[List[Path], list]:
+        """Splits off the events under the external emulator dir, staging the saves they changed. Returns the other events and the
+        (save, rom) pairs."""
         external_dir = self.app_cfg.EXTERNAL_EMU_DIR
         external_events = [path for path in event_paths if external_dir and path.is_relative_to(external_dir)]
-        game_dirs = set()
-        for path in external_events:
-            platform_folder, title_id = (path.relative_to(external_dir).parts + ("", ""))[:2]
-            if is_switch_folder(platform_folder, self.srv.get_romm_platform) and TITLE_ID.match(title_id) and (external_dir / platform_folder / title_id).is_dir():
-                game_dirs.add(external_dir / platform_folder / title_id)
-        titles = load_titles()
-        staged = [stage_game(game_dir, self.app_cfg.external_staging_dir, self.srv.library, titles) for game_dir in sorted(game_dirs)]
-        return [path for path in event_paths if path not in external_events] + [path for path in staged if path]
+        staged = []
+        if external_events:
+            held = (self.engine and self.engine.store.kv_get("held_saves")) or []
+            emulators = [emulator(self.app_cfg, self.srv.get_romm_platform) for emulator in EMULATORS]
+            for emulator in emulators:
+                staged += emulator.stage_changed(external_events, self.srv.library, held)
+            self._record_held_saves([entry for emulator in emulators for entry in emulator.held])
+        return [path for path in event_paths if path not in external_events], staged
 
-    def _fetch_romm_data(self, games: List[Game]) -> List[tuple[Game, Exception]]:
-        """Fetch current saves and states from ROMM for given games. A failed game is tried again after each of FETCH_RETRY_DELAYS_SECONDS,
-        so a RomM or network blip doesn't leave it unsynced until its files next change.
+    def _record_held_saves(self, held_saves: list[dict]) -> None:
+        """Written when the saves are staged, not with the run: a pass can end with no game to sync, and one that touched no emulator
+        folder must leave the list alone."""
+        if self.engine:
+            self.engine.store.kv_set("held_saves", held_saves)
+
+    def _read_romm_files(self) -> tuple[dict[int, list[dict]], dict[int, list[dict]]]:
+        """All of the user's saves and states by RomM game id, in two requests rather than two per game. A failed read is tried again
+        after each of FETCH_RETRY_DELAYS_SECONDS; the last failure is raised."""
+        user = self.app_cfg.ROMM_CREDENTIALS
+        for delay in (*FETCH_RETRY_DELAYS_SECONDS, None):
+            try:
+                saves, states = user.saves.get(), user.states.get()
+                break
+            except requests.RequestException as e:
+                if delay is None:
+                    raise
+                logger.warning(f"Could not read saves and states from RomM; trying again in {delay} s: {e}")
+                time.sleep(delay)
+        saves_by_rom, states_by_rom = defaultdict(list), defaultdict(list)
+        for save in saves:
+            saves_by_rom[save['rom_id']].append(save)
+        for state in states:
+            states_by_rom[state['rom_id']].append(state)
+        return saves_by_rom, states_by_rom
+
+    def _fetch_romm_data(self, games: List[Game], romm_files: tuple[dict, dict] | None = None) -> List[tuple[Game, Exception]]:
+        """Set each game's RomM saves and states, from `romm_files` (see _read_romm_files) or else fetched per game. A failed game
+        is tried again after each of FETCH_RETRY_DELAYS_SECONDS, so a RomM or network blip doesn't leave it unsynced until its files next change.
 
         Returns:
             The games whose fetch still failed, with the error. Their RomM lists are stale, so they must not be pushed.
         """
-        for _ in games:
-            SYNC_PROGRESS.advance()
-        for delay in (*FETCH_RETRY_DELAYS_SECONDS, None):
+        for attempt, delay in enumerate((*FETCH_RETRY_DELAYS_SECONDS, None)):
             fetch_failed = []
             for game in games:
                 if game.is_matched:
                     logger.debug(f"Fetching ROMM data for {game.name}")
                     try:
-                        game.fetch_romm_saves()
-                        game.fetch_romm_states()
+                        if romm_files:
+                            saves_by_rom, states_by_rom = romm_files
+                            game.set_romm_saves(saves_by_rom[game.romm_id])
+                            game.set_romm_states(states_by_rom[game.romm_id])
+                        else:
+                            game.fetch_romm_saves()
+                            game.fetch_romm_states()
                         if self.engine:
                             self.engine.snapshots.use_as_romm_side(game)
                     except SnapshotBlocked:  # logged by the snapshot plan; the push skips the game
@@ -165,6 +195,8 @@ class SyncOrchestrator:
                     except Exception as e:
                         (logger.exception if delay is None else logger.error)(f"Failed to fetch ROMM data for {game.name}: {e}")
                         fetch_failed.append((game, e))
+                if attempt == 0:
+                    SYNC_PROGRESS.advance()
             if not fetch_failed or delay is None:
                 return fetch_failed
             logger.warning(f"Could not fetch ROMM data for {len(fetch_failed)} game(s); trying again in {delay} s.")
@@ -245,12 +277,12 @@ class SyncOrchestrator:
     def _managed_platforms(self) -> dict[str, str]:
         """Map RomM platform slug -> local folder name for every platform folder under the sync dirs."""
         folders = [platform_dir.name
-                   for sync_dir in self.lcl.sync_folders if sync_dir != self.app_cfg.external_staging_dir  # staged saves are push-only
+                   for sync_dir in self.lcl.scan_folders
                    for platform_dir in sync_dir.iterdir()
                    if platform_dir.is_dir() and not any(f in platform_dir.name for f in METADATA_FILE_FILTERS)]
         # of two folders for one platform, pulls go to one that holds files
         # the folder named for the platform takes priority (genesis over megadrive)
-        folders.sort(key=lambda name: (not any(holds_files(d / name) for d in self.lcl.sync_folders), name != self.srv.romm_platforms(name)[0]))
+        folders.sort(key=lambda name: (not any(holds_files(d / name) for d in self.lcl.scan_folders), name != self.srv.romm_platforms(name)[0]))
         managed = {}
         for folder in folders:
             managed.setdefault(self.srv.romm_platforms(folder)[0], folder)
@@ -269,16 +301,11 @@ class SyncOrchestrator:
         game.set_romm_data(romm_game)
         return game
 
-    def _pull_pass(self, progress: SyncProgress | None = None, layout: dict[str, str] | None = None) -> tuple[List[Game], List[tuple[Game, Exception]]]:
-        """Bring RomM-side changes and RomM-only files into the sync folders, for the platforms that have a folder there.
-        All of the user's saves and states are fetched in two requests rather than two per game."""
+    def _pull_pass(self, romm_files: tuple[dict, dict], progress: SyncProgress | None = None,
+                   layout: dict[str, str] | None = None) -> tuple[List[Game], List[tuple[Game, Exception]]]:
+        """Bring RomM-side changes and RomM-only files into the sync folders, for the platforms that have a folder there."""
         managed = self._managed_platforms()
-        user = self.app_cfg.ROMM_CREDENTIALS
-        saves_by_rom, states_by_rom = defaultdict(list), defaultdict(list)
-        for save in user.saves.get():
-            saves_by_rom[save['rom_id']].append(save)
-        for state in user.states.get():
-            states_by_rom[state['rom_id']].append(state)
+        saves_by_rom, states_by_rom = romm_files
 
         stems = Counter((g['platform_slug'], Path(g['fs_name']).stem) for g in self.srv.library)
 
@@ -309,7 +336,7 @@ class SyncOrchestrator:
             games.append(game)
 
         if progress:
-            progress.games_to_pull(len(games))
+            progress.begin("Pulling", len(games))
         for game in games:
             try:
                 game.pull_from_romm(self.engine, layout)
@@ -321,6 +348,7 @@ class SyncOrchestrator:
         return games, failed
 
     @synchronized
+    @reports_progress
     def pull_from_romm(self, layout: dict[str, str] | None = None) -> SyncResult:
         """Scheduled pull (watch mode): nothing else notices changes made on the RomM side. Never pushes.
         With `layout`, the onboarding fill: RomM files land in that layout, core folders created as needed."""
@@ -331,10 +359,10 @@ class SyncOrchestrator:
         try:
             self.settled_rom_ids = ConflictResolution(self.engine).settle_moved_channels()  # before the scan, which must see what it writes
             self.srv, self.lcl = self.build_libraries(self.app_cfg, SYNC_PROGRESS)
+            self._record_held_saves(self.lcl.held_saves)
             self.engine.begin_run("onboarding_fill" if layout else "scheduled_pull")
-            games, failed = self._pull_pass(SYNC_PROGRESS, layout)
+            games, failed = self._pull_pass(self._read_romm_files(), SYNC_PROGRESS, layout)
             self._record_run(games, failed, partial=True)
-            SYNC_PROGRESS.finish()
             result.games_synced, result.games_failed, result.success = games, failed, not failed
         except Exception as e:
             result.error_message = self.engine.failure_text(e)
@@ -342,10 +370,11 @@ class SyncOrchestrator:
         return result
 
     @synchronized
+    @reports_progress
     def full_sync(self, force_sync: bool = False) -> SyncResult:
         """Perform a complete synchronization between local library and ROMM.
         This is the main sync operation that:
-        1. Fetches current ROMM state for all matched games
+        1. Reads the user's ROMM saves and states in bulk, and again after the pull
         2. Pushes local saves/states to ROMM
         3. Caches the updated library state
         Returns:
@@ -360,13 +389,18 @@ class SyncOrchestrator:
             ConflictResolution(self.engine).settle_moved_channels()  # before the scan, which must see what it writes
         # Initialize a fresh state for the romm library and local library
         self.srv, self.lcl = self.build_libraries(self.app_cfg, SYNC_PROGRESS, unmatched_level="WARNING")
+        self._record_held_saves(self.lcl.held_saves)
         if self.engine:
             self.engine.begin_run("full")
 
         try:
-            # first, so files that only exist in RomM join the library before the push
-            pull_failed = self._pull_pass()[1] if self.engine and self.engine.writable else []
-            SYNC_PROGRESS.advance()
+            romm_files = self._read_romm_files()
+            pull_failed = []
+            if self.engine and self.engine.writable:
+                # first, so files that only exist in RomM join the library before the push
+                pull_failed = self._pull_pass(romm_files, SYNC_PROGRESS)[1]
+                # downloads take a while, and a push judged against the earlier lists would overwrite what changed in RomM meanwhile
+                romm_files = self._read_romm_files()
             matched_games, unmatched_games = self._validate_games(
                 list(self.lcl.games.values())
             )
@@ -381,9 +415,10 @@ class SyncOrchestrator:
                 result.error_message = "No matched games found for syncing"
                 return result
 
-            # Step 1: Fetch current ROMM state
-            logger.info(f"[FULLSYNC] Fetching ROMM data for {len(matched_games)} games")
-            fetch_failed = self._fetch_romm_data(matched_games)
+            # Step 1: Set each game's ROMM state
+            SYNC_PROGRESS.begin("Syncing", len(matched_games), steps_per_item=2)
+            logger.info(f"[FULLSYNC] Loading ROMM data for {len(matched_games)} games")
+            fetch_failed = self._fetch_romm_data(matched_games, romm_files)
 
             # Step 2: Push local to ROMM
             logger.info(f"[FULLSYNC] Syncing local data to ROMM for {len(matched_games)} games")
@@ -409,7 +444,6 @@ class SyncOrchestrator:
                 logger.debug(f"[FULLSYNC] Unmatched games: {', '.join([ug.name for ug in result.unmatched_games])}")
 
             logger.info("---------- Full sync completed ----------")
-            SYNC_PROGRESS.finish()
 
             return result
 
@@ -453,7 +487,7 @@ class SyncOrchestrator:
             for p, t in zip(event_paths, event_types):
                 logger.debug(f"[WATCHDOGSYNC] --- File: {p}, Type: {t}")
             
-            event_paths = self._restage_external(event_paths)
+            event_paths, staged_saves = self._stage_changed_saves(event_paths)
 
             # Extract the games using the file paths recorded by watchdog
             logger.info(f"[WATCHDOGSYNC] Processing {len(event_paths)} file change events...")
@@ -461,6 +495,10 @@ class SyncOrchestrator:
                 event_paths,
                 self.srv
             )
+            for save, rom in staged_saves:
+                game = self.lcl.add_emulator_save(save, rom)
+                if game.is_matched and all(game is not queued for queued in games_to_sync):
+                    games_to_sync.append(game)
 
             if not games_to_sync:
                 logger.info("[WATCHDOGSYNC] No games in ROMM library found matching local library. Will not sync.")
@@ -681,21 +719,26 @@ class FileChangeHandler(FileSystemEventHandler):
 
     def _handle_event(self, event):
         """Common handler for all filesystem events."""
-        if not event.is_directory:
-            event_path = Path(event.src_path)
+        if event.is_directory:
+            return
+        # A rename counts under both names: Syncthing renames a temp file into place, and versioning moves the old copy out of the way
+        for event_path in map(Path, filter(None, (event.src_path, event.dest_path))):
             # Filter out any metadata files
-            if any(filter_str in event_path.name for filter_str in METADATA_FILE_FILTERS):
-                logger.trace(f"Ignored file system event (METADATA): {event.event_type} - {event.src_path}")
-                return
+            if ".stversions" in event_path.parts or any(filter_str in event_path.name for filter_str in METADATA_FILE_FILTERS):
+                logger.trace(f"Ignored file system event (METADATA): {event.event_type} - {event_path}")
+                continue
 
-            engine = self.sync_manager.orchestrator.engine
-            if engine and engine.is_own_write(event_path):
-                logger.trace(f"Ignored file system event (own write): {event.event_type} - {event.src_path}")
-                return
+            self.on_save_event(event, event_path)
 
-            logger.trace(f"Filesystem Event: {event.event_type} - {event.src_path}")
-            self.sync_manager.add_event(event.src_path, event.event_type)
-            self.sync_manager.schedule_sync()
+    def on_save_event(self, event, event_path: Path):
+        engine = self.sync_manager.orchestrator.engine
+        if engine and engine.is_own_write(event_path):
+            logger.trace(f"Ignored file system event (own write): {event.event_type} - {event_path}")
+            return
+
+        logger.trace(f"Filesystem Event: {event.event_type} - {event_path}")
+        self.sync_manager.add_event(str(event_path), event.event_type)
+        self.sync_manager.schedule_sync()
 
     def on_modified(self, event):
         self._handle_event(event)
@@ -708,3 +751,28 @@ class FileChangeHandler(FileSystemEventHandler):
 
     def on_moved(self, event):
         self._handle_event(event)
+
+
+class QuietWatcher(FileChangeHandler):
+    """Notes that something changed, without queueing a sync."""
+
+    def __init__(self):
+        self.changed = threading.Event()
+
+    def on_save_event(self, event, event_path: Path):
+        self.changed.set()
+
+
+def initial_sync_watchdog(watch_dirs: List[Path]) -> None:
+    """Blocks until no save in `watch_dirs` has changed for INITIAL_SYNC_QUIET_SECONDS, so the initial sync doesn't read half-written files."""
+    watcher, observer = QuietWatcher(), Observer()
+    for watch_dir in watch_dirs:
+        observer.schedule(watcher, str(watch_dir), recursive=True)
+    observer.start()
+    logger.info(f"Waiting until saves have been unchanged for {INITIAL_SYNC_QUIET_SECONDS} s.")
+    try:
+        while watcher.changed.wait(INITIAL_SYNC_QUIET_SECONDS):
+            watcher.changed.clear()
+    finally:
+        observer.stop()
+        observer.join()

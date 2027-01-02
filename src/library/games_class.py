@@ -8,12 +8,13 @@ from typing import Optional, List, Dict, TYPE_CHECKING
 from loguru import logger
 from collections import namedtuple
 
-from .config import get_config
-from .cores import core_of
+from ..config import get_config
+from .library_tree import screenshot_of
+from ..shared.cores import core_of
 
 if TYPE_CHECKING:
-    from src.romm_api_func import RommSaves, RommStates
-    from src.two_way_sync import TwoWaySync
+    from src.library.romm_api_func import RommSaves, RommStates
+    from src.sync.two_way_sync import TwoWaySync
 
 
 LocalRemoteMatch = namedtuple('LocalRemoteMatch', ['local', 'romm', 'api_ops'])
@@ -31,6 +32,7 @@ def state_slot(extension: str) -> int:
 @dataclass(slots=True)
 class SaveState:
     """Representation of a single save state for a game. Applies to both local and romm data."""
+    # For romm data this describes RomM's file directly: path and source are RomM's
     path: Path
     platform_id: int
     emulator: str | None
@@ -42,11 +44,17 @@ class SaveState:
     size: int | None = None  # RomM copies only
     content_hash: str | None = None  # RomM copies only (md5). Null before RomM 5.5; TwoWaySync.romm_hash fills the gap
     snapshot_id: int | None = None  # RomM copies only: the snapshot that holds this copy
+    source: Path | None = None  # what the emulator wrote
+
+    def __post_init__(self):
+        # source is path for RetroArch, but not necessarily for standalone emulators (they upload a staged file), hence two fields
+        self.source = self.source or self.path
 
 
 @dataclass(slots=True)
 class SaveFile:
     """Representation of a single save file for a game. Applies to both local and romm data."""
+    # For romm data this describes RomM's file directly: path and source are RomM's
     path: Path
     platform_id: int
     modified_at: datetime
@@ -56,6 +64,11 @@ class SaveFile:
     content_hash: str | None = None  # RomM copies only (md5). Null for saves RomM could not hash
     size: int | None = None  # RomM copies only
     snapshot_id: int | None = None  # RomM copies only: the snapshot that holds this copy
+    source: Path | None = None  # what the emulator wrote
+
+    def __post_init__(self):
+        # source is path for RetroArch, but not necessarily for standalone emulators (they upload a staged file), hence two fields
+        self.source = self.source or self.path
 
 
 def paired_romm(local: SaveState | SaveFile, romms: list[SaveFile] | list[SaveState]) -> SaveFile | SaveState | None:
@@ -134,7 +147,7 @@ class Game:
             state_mtime = datetime.fromtimestamp(state_path.stat().st_mtime, tz=timezone.utc)
 
             # check for a screenshot matching this state. Only works for Retroarch-style.
-            png_path = Path(f"{state_path}.png")
+            png_path = screenshot_of(state_path)
             if png_path in game_dict_entry['screens']:
                 screenshot_path = png_path
                 screenshot_string = f" (Screenshot: {png_path.name})"
@@ -148,6 +161,18 @@ class Game:
             self.local_state_files[state_path.name] = SaveState(path=state_path, platform_id=self.romm_platform_id, modified_at=state_mtime,
                                                                 slot=state_slot(state_path.name), screenshot=screenshot_path, emulator=core_of(state_path, self.platform))
             logger.debug(f"Found state: {state_path.name} for {self.name}{screenshot_string}")
+
+    def add_save(self, save: SaveFile | SaveState) -> None:
+        """Add a save built outside the sync folders. It replaces the one for the same file; between two files of one name the newer wins."""
+        is_state = isinstance(save, SaveState)
+        existing = self.local_state_files.get(save.path.name) if is_state else \
+            next((s for s in self.local_save_files if s.path.name == save.path.name), None)
+        if existing and existing.path != save.path and existing.modified_at >= save.modified_at:
+            return
+        if is_state:
+            self.local_state_files[save.path.name] = save
+        else:
+            self.local_save_files = [s for s in self.local_save_files if s is not existing] + [save]
 
     # region RomM Functions
     def set_romm_data(self, romm_row: Dict) -> None:

@@ -1,49 +1,57 @@
 """Request and response models: they validate input and are what /docs shows."""
-from typing import Literal
+from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, create_model
 
-# most serious first: a game's status is the worst of its files'
-FILE_STATUSES = ("conflict", "differs", "blocked", "synced")
-FileStatus = Literal[FILE_STATUSES]
-Kind = Literal["save", "state"]
+from ..library.romm_api_func import ROM_IDS
+from ..sync.issues import KINDS, IssueKind
+from ..sync.issues.models import FILE_STATUSES, Action, FileStatus, Issue, Kind, SyncthingConflict, TrackedFile
+
+LISTED_KINDS = tuple(kind.name for kind in KINDS if kind.listed)
+COUNTED_KINDS = tuple(kind.name for kind in KINDS if kind.counts)
+
+
+def kind_issue(kind: type[IssueKind]) -> type[Issue]:
+    """One kind's issue, so /openapi.json says what its details hold and which options it has."""
+    if kind.options:
+        action = create_model(f"{kind.__name__}Action", __base__=Action, option=(Literal[tuple(kind.options)], ...))
+        actions = (list[action], Field(description=" ".join(f"{name}: {' '.join(option.doc.split())}" for name, option in kind.options.items())))
+    else:
+        actions = (list[Action], Field(max_length=0, description="No option: it has to be fixed outside the app"))
+    return create_model(f"{kind.__name__}Issue", __base__=Issue, __doc__=kind.__doc__, kind=(Literal[kind.name], ...),
+                        details=(kind.details, ...), actions=actions)
+
+
+ISSUE_MODELS = {kind.name: kind_issue(kind) for kind in KINDS}
+AnyIssue = Annotated[Union[tuple(ISSUE_MODELS[name] for name in LISTED_KINDS)], Field(discriminator="kind")]
 
 
 # region requests
-class FileKey(BaseModel):
-    rom_id: int = Field(description="RomM ROM ID")
-    kind: Kind
-    file_name: str
-    emulator: str = Field(description='RomM emulator of the file, "" for none')
+ROM_ID_MEANING = "The ROM's identifier in RomM, under RomM's name; a hash is of the ROM file, not of a save"
 
 
-class ResolveRequest(FileKey):
-    keep: Literal["local", "romm"]
+class GameFilter(create_model("RomIds", **{name: (kind | None, Field(None, description=ROM_ID_MEANING)) for name, kind in ROM_IDS.items()})):
+    """Which games to list; every filter given has to match. An unknown filter is refused, because ignoring it would list everything."""
+    model_config = ConfigDict(extra="forbid")
+
+    rom_id: int | None = Field(None, description="RomM ROM ID; use it whenever you know it")
+    platform: str | None = Field(None, description="RomM platform slug")
+    q: str | None = Field(None, description="Part of the game's name")
+
+    def matches(self, rom_id: int | None, name: str, platform_slug: str | None, ids: dict) -> bool:
+        wanted = {column: value for column in ROM_IDS if (value := getattr(self, column)) is not None}
+        return (self.rom_id in (None, rom_id) and self.platform in (None, platform_slug) and (self.q or "").lower() in name.lower()
+                and all(ids.get(column) is not None and str(ids[column]).lower() == str(value).lower() for column, value in wanted.items()))
 
 
-class SnapshotConflictRequest(BaseModel):
-    rom_id: int
-    keep: Literal["local", "romm"] = Field(description="Push the sync folder's snapshot on top of RomM's, or write RomM's into the sync folder")
-    delete_extra: bool = Field(False, description="With keep=romm, also move sync-folder saves and states RomM's snapshot lacks to the backup folder")
+class GamesQuery(GameFilter):
+    status: FileStatus | None = Field(None, description=f"Games with at least one file in this status: {', '.join(FILE_STATUSES)}")
+    syncthing_conflicts: bool = Field(False, description="Only games with Syncthing conflict copies")
 
 
-class SaveChoiceRequest(BaseModel):
-    rom_id: int
-    keep: str | None = Field(description="Path of the save to keep; the others are backed up and removed, in the sync folder and in RomM. "
-                                         "null keeps every save syncing as it does")
-
-
-class AddLocalRequest(FileKey):
-    layout: Literal["content", "core"] = Field(description="Platform folder, or the emulator's core folder")
-
-
-class SyncthingResolveRequest(BaseModel):
-    path: str = Field(description="Full path of the .sync-conflict copy")
-    keep: Literal["original", "conflict"]
-
-
-class LibraryDuplicateRequest(BaseModel):
-    keep: str = Field(description="Full path of the copy to keep, from /api/state duplicates[].paths; the other copies are backed up and removed")
+class IssuesQuery(GameFilter):
+    kind: Literal[LISTED_KINDS] | None = Field(None, description="One kind of issue")
+    file_name: str | None = Field(None, description="Exact name of a file the issue is about")
 
 
 class LayoutFixRequest(BaseModel):
@@ -63,65 +71,13 @@ class DeviceAccess(BaseModel):
 
 
 class ConsolidateRequest(BaseModel):
-    slug: str = Field(description="library_structure[].slug in /api/state")
+    slug: str = Field(description="`details.slug` of a library_structure issue")
     keep: str = Field(description="Platform folder to keep, one of that note's folders; the others are merged into it")
     devices: dict[str, DeviceAccess] = Field({}, description="Device id -> access, for every device on a share the merge has to move")
-
-
-class SyncthingKeepCurrentRequest(BaseModel):
-    paths: list[str] = Field(description="Full paths of the .sync-conflict copies to back up and remove")
 # endregion
 
 
 # region responses
-class Copy(BaseModel):
-    modified_at: str | None
-    device: str = Field(description="Syncthing device that last changed the file, or RomM")
-    size_bytes: int | None
-    hash: str | None = Field(description="md5 of the file's bytes")
-
-
-class RommCopy(Copy):
-    id: int = Field(description="RomM save or state ID")
-    snapshot_id: int | None = Field(description="The RomM snapshot that holds this copy; null for a save or state synced on its own")
-
-
-class TrackedFile(BaseModel):
-    kind: Kind
-    file_name: str
-    emulator: str
-    core: str | None
-    status: FileStatus
-    note: str | None = Field(description="Why the file was not downloaded")
-    last_synced: str | None
-    screenshot: bool = Field(description="A state with a screenshot at /api/games/{rom_id}/screenshot")
-    add_local: dict[str, str | None] | bool = Field(description="For a RomM file not downloaded: layout -> reason it is unavailable (null when free)")
-    local: Copy | None = Field(description="The sync-folder copy")
-    romm: RommCopy | None = Field(description="RomM's copy")
-
-
-class SyncthingOriginal(BaseModel):
-    path: str
-    modified_at: str = Field(description="File mtime as the device reported it; can be stale, so not a measure of which copy is newer")
-    size_bytes: int
-    hash: str = Field(description="md5 of the file")
-    last_synced: bool = Field(description="Holds the content last synced with RomM")
-
-
-class SyncthingConflict(BaseModel):
-    path: str = Field(description="Full path of the .sync-conflict copy; send it to /api/syncthing-conflicts/resolve")
-    file_name: str = Field(description="Name of the file it conflicts with")
-    rom_id: int | None = Field(description="Game the original belongs to, null for a file the sync does not track")
-    device: str | None = Field(description="Syncthing device whose version became the conflict copy")
-    conflict_at: str = Field(description="When Syncthing made the conflict copy, from its file name")
-    modified_at: str = Field(description="File mtime as the device reported it; can be stale")
-    size_bytes: int
-    hash: str = Field(description="md5 of the copy")
-    last_synced: bool = Field(description="Holds the content last synced with RomM")
-    identical: bool = Field(description="Same content as the current file, so there is nothing to choose between")
-    original: SyncthingOriginal = Field(description="The current file at the original path")
-
-
 class Game(BaseModel):
     rom_id: int
     name: str
@@ -132,6 +88,10 @@ class Game(BaseModel):
     sha1: str | None = Field(description="SHA-1 of the ROM file in RomM")
     files: list[TrackedFile]
     syncthing_conflicts: list[SyncthingConflict] = Field(description="Syncthing conflict copies of this game's files, separate from file status")
+
+
+class GameDetail(Game):
+    replace: ISSUE_MODELS["replace"] | None = Field(description="The on-demand `replace` action; null when the sync folder holds nothing")
 
 
 class GameSummary(BaseModel):
@@ -160,6 +120,8 @@ class StatusSummary(BaseModel):
     games: int = Field(description="Tracked games")
     files: dict[str, int] = Field(description="File count per status")
     syncthing_conflicts: int
+    issues: dict[str, int] = Field(description=f"Open issues per kind, kinds with none left out. The page's Needs You number adds up "
+                                               f"{', '.join(COUNTED_KINDS)}; the other kinds are notes")
     unmatched_games: int = Field(description="Local games with no RomM match")
     ambiguous_games: int = Field(description="Local games matching more than one RomM ROM")
     links: dict[str, str] = Field(description="For each non-zero count above, the route that lists those items")
@@ -192,6 +154,7 @@ class HistoryEvent(BaseModel):
 
 class RommStatus(BaseModel):
     version: str | None = None
+    outdated: bool | None = Field(None, description="`version` is older than RomM 5.5")
     error: str | None = Field(None, description="Why RomM could not be reached")
 
 
@@ -202,6 +165,7 @@ class UpdateStatus(BaseModel):
 
 
 class Progress(BaseModel):
+    phase: str
     done: int
     total: int
 

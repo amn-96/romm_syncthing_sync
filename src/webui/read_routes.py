@@ -2,19 +2,23 @@
 import hashlib
 import json
 import time
+from typing import Annotated
 
 import requests
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, Response
 from loguru import logger
 
 from ..config import LoggingConfig
-from ..request_errors import describe_request_error
-from ..sync_orchestrator import SYNC_PROGRESS
-from ..syncthing_setup import subdirs
-from .schemas import FILE_STATUSES, FileStatus, Game, GameSummary, HistoryEvent, LastSync, Progress, RommStatus, StatusSummary, SyncthingConflict, UpdateStatus, errors
-from .views import IMAGE, SYNC_VERSION, WebContext, latest_image_version, listed, screenshot_of, version_key
+from ..shared.request_errors import describe_request_error
+from ..library.romm_api_func import romm_is_outdated
+from ..sync.sync_orchestrator import SYNC_PROGRESS
+from ..library.library_tree import screenshot_of, subdirs
+from ..sync.issues.models import FILE_STATUSES, SyncthingConflict
+from .schemas import AnyIssue, GameDetail, GamesQuery, GameSummary, IssuesQuery, HistoryEvent, LastSync, Progress, RommStatus, StatusSummary, UpdateStatus, errors
+from ..sync.issues import listed
+from .views import IMAGE, SYNC_VERSION, WebContext, latest_image_version, version_key
 
 RECENT_GAMES = 24  # the UI shows as many as fit, up to this
 UPDATE_CHECK_SECONDS = 6 * 3600
@@ -41,8 +45,9 @@ def read_router(ctx: WebContext) -> APIRouter:
                            304: {"description": "Unchanged since the ETag sent in If-None-Match"}})
     def state(request: Request) -> Response:
         """The web UI's whole page in one response, with an ETag. For scripts, /api/status and /api/games are smaller."""
-        games = ctx.games()
-        filesystem = ctx.filesystem_state()
+        reads = ctx.issues.reads()
+        games = ctx.games(reads)
+        issues = ctx.listed_issues(reads=reads)
         unmatched = [game | {"files": files} for game in store.kv_get("unmatched") or [] if (files := [f for f in game["files"] if listed(f)])]
         library_empty, remembered_files = library_state()
         library_vanished = bool(remembered_files) and not started_empty
@@ -50,12 +55,8 @@ def read_router(ctx: WebContext) -> APIRouter:
             "push_only": not engine.writable, "push_only_because": cfg.PUSH_ONLY_BECAUSE, "degraded": engine.degraded, "syncthing_env_credentials": bool(cfg.SYNCTHING_URL and cfg.SYNCTHING_API_KEY),
             "library_empty": library_empty, "remembered_files": remembered_files, "library_vanished": library_vanished, "sync_mode": cfg.SYNC_MODE, "unauthenticated": cfg.webui_open, "dismissed_warnings": store.kv_get("dismissed_warnings") or [], "feature_notices": ctx.feature_notices(), "romm_url": cfg.ROMM_PUBLIC_URL, "user": ctx.romm_user, "platform_map": ctx.platform_map(),
             "server_info": {"sync_version": SYNC_VERSION, "config": ctx.sync_configuration()},
-            "last_sync": ctx.last_sync(games), "recent": store.recent_moves(RECENT_GAMES), "games": games,
-            "syncthing_conflicts": filesystem["syncthing_conflicts"],
-            "orphans": ctx.orphans(), "ambiguous": store.kv_get("ambiguous") or [],
-            "unmatched": unmatched, "duplicates": filesystem["duplicates"], "snapshot_conflicts": filesystem["snapshot_conflicts"],
-            "save_choices": ctx.conflicts.save_choices(),
-            "library_structure": filesystem["library_structure"], "backups": filesystem["backups"],
+            "issues": issues, "last_sync": ctx.last_sync(games), "recent": store.recent_moves(RECENT_GAMES), "games": games,
+            "unmatched": unmatched, "backups": ctx.backups(),
             "romm_library": store.kv_get("romm_library") or {"roms": 0, "size_bytes": 0}}), separators=(",", ":")).encode()
         etag = f'"{hashlib.sha1(body).hexdigest()}"'
         headers = {"ETag": etag, "Cache-Control": "no-cache"}
@@ -66,41 +67,55 @@ def read_router(ctx: WebContext) -> APIRouter:
     @router.get("/status", tags=["status"])
     def status() -> StatusSummary:
         """Sync health at a glance: what ran last and how many files sit in each status. RomM's own health is /api/romm-status."""
-        tracked = ctx.games()
+        reads = ctx.issues.reads()
+        tracked = ctx.games(reads)
+        issues = ctx.issues.counts(reads)
         files = [f for game in tracked for f in game["files"]]
         run = store.last_run()
         counts = {s: sum(f["status"] == s for f in files) for s in FILE_STATUSES}
-        syncthing_conflicts = len(ctx.filesystem_state()["syncthing_conflicts"])
+        syncthing_conflicts = len(ctx.found("syncthing_conflict"))
         links = {f"files.{s}": f"/api/games?status={s}" for s, n in counts.items() if n and s != "synced"}
         if syncthing_conflicts:
             links["syncthing_conflicts"] = "/api/syncthing-conflicts"
+        if issues:
+            links["issues"] = "/api/issues"
         return StatusSummary(sync_version=SYNC_VERSION, sync_mode=cfg.SYNC_MODE, push_only=not engine.writable, degraded=engine.degraded,
                              last_sync=run and LastSync(**{k: run[k] for k in LastSync.model_fields}), games=len(tracked),
-                             files=counts, syncthing_conflicts=syncthing_conflicts,
+                             files=counts, syncthing_conflicts=syncthing_conflicts, issues=issues,
                              unmatched_games=len(store.kv_get("unmatched") or []), ambiguous_games=len(store.kv_get("ambiguous") or []),
                              links=links)
 
+    @router.get("/issues", tags=["status"], response_model_exclude_unset=True)
+    def issues(query: Annotated[IssuesQuery, Query()]) -> list[AnyIssue]:
+        """Everything that needs a decision, with the ways to settle it. /llms.txt says how to choose for each kind."""
+        def names(details: dict) -> list[str]:
+            return [details.get("file_name"), *(save["file_name"] for save in details.get("saves", []))]
+
+        return [issue for issue in ctx.listed_issues(query.kind, query.rom_id)
+                if (query.file_name is None or query.file_name in names(issue["details"]))
+                and query.matches(**{column: issue["game"][column] for column in ("rom_id", "name", "platform_slug", "ids")})]
+
     @router.get("/games", tags=["status"])
-    def games(status: FileStatus | None = None, platform: str | None = None, q: str | None = None,
-              syncthing_conflicts: bool = False) -> list[GameSummary]:
-        """Tracked games, filtered by status (games with at least one file in it), RomM platform slug, name substring,
-        or `syncthing_conflicts=true` for games with Syncthing conflict copies."""
+    def games(query: Annotated[GamesQuery, Query()]) -> list[GameSummary]:
+        """Tracked games, filtered by file status, Syncthing conflict copies, or what identifies the ROM in RomM."""
+        reads = ctx.issues.reads()
         summaries = []
-        for game in ctx.games():
+        for game in ctx.games(reads):
             counts = {s: n for s in FILE_STATUSES if (n := sum(f["status"] == s for f in game["files"]))}
-            if (status and status not in counts) or (platform and game["platform_slug"] != platform) \
-                    or (q and q.lower() not in game["name"].lower()) or (syncthing_conflicts and not game["syncthing_conflicts"]):
+            if (query.status and query.status not in counts) or (query.syncthing_conflicts and not game["syncthing_conflicts"]) \
+                    or not query.matches(game["rom_id"], game["name"], game["platform_slug"], reads.rom_ids.get(str(game["rom_id"]), {})):
                 continue
             summaries.append(GameSummary(rom_id=game["rom_id"], name=game["name"], platform=game["platform_slug"],
                                          status=next(iter(counts)), files=counts,
                                          syncthing_conflicts=len(game["syncthing_conflicts"])))
         return summaries
 
-    @router.get("/games/{rom_id}", tags=["status"], responses=errors(404))
-    def game(rom_id: int) -> Game:
+    @router.get("/games/{rom_id}", tags=["status"], responses=errors(404), response_model_exclude_unset=True)
+    def game(rom_id: int) -> GameDetail:
         """One game with every file: status, note, and the sync-folder (`local`) and RomM (`romm`) copies."""
-        if found := next((g for g in ctx.games() if g["rom_id"] == rom_id), None):
-            return found
+        reads = ctx.issues.reads()
+        if found := next((g for g in ctx.games(reads) if g["rom_id"] == rom_id), None):
+            return found | {"replace": next(iter(ctx.listed_issues("replace", rom_id, reads)), None)}
         raise HTTPException(404, f"No tracked game with RomM ID {rom_id}.")
 
     @router.get("/games/{rom_id}/history", tags=["status"])
@@ -119,14 +134,15 @@ def read_router(ctx: WebContext) -> APIRouter:
 
     @router.get("/syncthing-conflicts", tags=["status"])
     def syncthing_conflicts() -> list[SyncthingConflict]:
-        """Every Syncthing conflict copy in the sync folders, including files of untracked games. Resolve with POST /api/syncthing-conflicts/resolve."""
-        return ctx.filesystem_state()["syncthing_conflicts"]
+        """Every Syncthing conflict copy in the sync folders, including files of untracked games."""
+        return ctx.found("syncthing_conflict")
 
     @router.get("/romm-status", tags=["status"], response_model_exclude_none=True)
     def romm_status() -> RommStatus:
         """A live RomM heartbeat, kept out of /api/state so an unreachable RomM cannot break the page."""
         try:
-            return RommStatus(version=ctx.user.get_version())
+            version = ctx.user.get_version()
+            return RommStatus(version=version, outdated=romm_is_outdated(version) or None)
         except requests.RequestException as error:
             return RommStatus(error=describe_request_error(error, "RomM", ctx.user.url))
         except KeyError:
@@ -153,7 +169,7 @@ def read_router(ctx: WebContext) -> APIRouter:
 
     @router.get("/actions/rebuild-library/progress", tags=["actions"])
     def rebuild_progress() -> Progress:
-        """Games fetched so far in a running library rebuild."""
-        return Progress(done=SYNC_PROGRESS.done, total=SYNC_PROGRESS.total)
+        """The phase of a running rebuild or pull and how far through it."""
+        return Progress(phase=SYNC_PROGRESS.phase, done=SYNC_PROGRESS.done, total=SYNC_PROGRESS.total)
 
     return router

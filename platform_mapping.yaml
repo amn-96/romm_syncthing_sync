@@ -137,6 +137,8 @@ new-nintendo-3ds:
 # === MODERN CONSOLES ===
 ps2:
   - ps2
+  - playstation2
+  - armsx2
 
 ps3:
   - ps3

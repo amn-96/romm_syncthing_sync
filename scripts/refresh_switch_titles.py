@@ -1,4 +1,4 @@
-"""Rewrite src/external_emu/data/switch_peanuts_titles.tsv from Peanuts Native's games.tsv."""
+"""Rewrite src/library/external_emu/data/switch_peanuts_titles.tsv from Peanuts Native's games.tsv."""
 import json
 import urllib.request
 from pathlib import Path
@@ -7,7 +7,7 @@ REPO = "igawa6/peanuts-native"
 GAMES_PATH = "peanuts/games.tsv"
 SOURCE_URL = f"https://raw.githubusercontent.com/{REPO}/main/{GAMES_PATH}"
 COMMITS_URL = f"https://api.github.com/repos/{REPO}/commits?path={GAMES_PATH}&per_page=1"
-VENDORED_TSV = Path(__file__).parent.parent / "src/external_emu/data/switch_peanuts_titles.tsv"
+VENDORED_TSV = Path(__file__).parent.parent / "src/library/external_emu/data/switch_peanuts_titles.tsv"
 
 
 def render_titles(games_tsv: str, commit_sha: str) -> str:

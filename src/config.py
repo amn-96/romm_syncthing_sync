@@ -6,7 +6,7 @@ from collections import deque
 from pathlib import Path
 from typing import Optional
 from loguru import logger
-from .romm_api_func import RommUser
+from .library.romm_api_func import RommUser
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -102,12 +102,9 @@ class Config:
 
         # Logging Configuration
         self.LOG_LEVEL: str = log_level
-        self.LOG_FORMAT: str = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
         # Initialize logging with the specified level
         LoggingConfig.setup(log_level=self.LOG_LEVEL)
-
-        # Feature Flags -- not implemented yet/may not be. Just leaving these here.
 
     def _validate_input_directories(self):
         """Validate that local library directories are configured correctly and exist within the container."""
@@ -145,6 +142,11 @@ class Config:
         return self.DATA_DIR / "external_emu" if self.EXTERNAL_EMU_DIR else None
 
     @property
+    def watched_dirs(self) -> list[Path]:
+        """Folders others write saves into. Not the staging dir: our own zips must not trigger syncs."""
+        return [*self.sync_dirs, *filter(None, [self.EXTERNAL_EMU_DIR])]
+
+    @property
     def scan_dirs(self) -> list[Path]:
         """Folders holding saves and states, staged external-emulator saves included."""
         return [*self.sync_dirs, *filter(None, [self.external_staging_dir])]
@@ -157,6 +159,10 @@ class Config:
     def sync_dir_for(self, kind: str) -> Path:
         """Root sync directory that holds `kind` files ("save" or "state"). Files live in <root>/<platform>/."""
         return self.ALL_SYNC_DIR or (self.SAVE_SYNC_DIR if kind == "save" else self.STATE_SYNC_DIR)
+
+    @property
+    def sync_roots(self) -> dict[str, Path]:
+        return {kind: self.sync_dir_for(kind) for kind in ("save", "state")}
 
     def validate(self):
         """Validate required configuration values.
@@ -290,11 +296,11 @@ class LoggingConfig:
             # Color code timestamp based on module
             if module.startswith("watchdog"):
                 timestamp_colored = "<light-blue>{time:YYYY-MM-DD HH:mm:ss}</light-blue>"
-            elif module.startswith(("requests", "urllib3", "src.romm_api_func", "romm_api_func")):
+            elif module.startswith(("requests", "urllib3", "src.library.romm_api_func")):
                 timestamp_colored = "<magenta>{time:YYYY-MM-DD HH:mm:ss}</magenta>"
-            elif module.startswith(("src.sync_orchestrator", "sync_orchestrator")):
+            elif module.startswith("src.sync.sync_orchestrator"):
                 timestamp_colored = "<light-red>{time:YYYY-MM-DD HH:mm:ss}</light-red>"
-            elif module.startswith(("src.library_classes", "library_classes", "src.games_class", "games_class")):
+            elif module.startswith(("src.library.library_classes", "src.library.games_class")):
                 timestamp_colored = "<light-magenta>{time:YYYY-MM-DD HH:mm:ss}</light-magenta>"
             else:
                 # App code - use default terminal color
